@@ -1,0 +1,29 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "aether-research"
+version = "0.1.0"
+description = "Autonomous Exploration of Theoretical and Empirical Relativity"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+  "numpy>=1.26,<3", "scipy>=1.11,<2", "sympy>=1.12,<2", "h5py>=3.10,<4",
+  "requests>=2.31,<3", "matplotlib>=3.8,<4", "tomli>=2,<3; python_version < '3.11'",
+]
+
+[project.optional-dependencies]
+test = ["pytest>=8,<10"]
+
+[project.scripts]
+aether = "aether.cli.main:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+"aether.data" = ["*.json"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
