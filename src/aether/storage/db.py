@@ -151,6 +151,21 @@ class Database:
                        config_hash(kind, payload), priority, now())
         return cur.rowcount == 1
 
+    def request(self, kind: str, payload: dict, priority: int, rerun: bool = False) -> str:
+        """Manual request: 'queued', 'duplicate' (pending) or 'done' (needs rerun=True)."""
+        with self.transaction():
+            row = self.one("SELECT id,state FROM tasks WHERE config_hash=?", config_hash(kind, payload))
+            if row is None:
+                self.enqueue(kind, payload, priority)
+            elif row["state"] in ("QUEUED", "RUNNING"):
+                return "duplicate"
+            elif not rerun:
+                return "done"
+            else:
+                self.run("UPDATE tasks SET state='QUEUED',attempts=0,not_before=0,error=NULL,updated_at=? WHERE id=?",
+                         now(), row["id"])
+        return "queued"
+
     def claim(self) -> dict | None:
         with self.transaction():
             t = self.one("SELECT * FROM tasks WHERE state='QUEUED' AND not_before<=? ORDER BY priority DESC,id LIMIT 1", time.time())

@@ -193,14 +193,19 @@ def excess_power_search(h: Filtered, l: Filtered, step_s: float = 0.1) -> dict:
     }
 
 
+def fitted_model(det: Filtered, c: Coincidence, ti: float) -> np.ndarray:
+    """Best template with least-squares amplitude and phase at time ti (frequency domain)."""
+    t = det.template(c.m1, c.m2)
+    i = int(round(ti * det.fs))
+    amp = det.snr(t)[i] / det.sigma(t)
+    return amp * t * np.exp(-2j * np.pi * det.f * i / det.fs)
+
+
 def residual_coherence(h: Filtered, l: Filtered, c: Coincidence, window_s: float = 0.2) -> dict:
     """Maximum |H1-L1 correlation| of template-subtracted data, against off-source windows."""
     res = []
     for det, ti in ((h, c.time_h), (l, c.time_l)):
-        t = det.template(c.m1, c.m2)
-        i = int(round(ti * det.fs))
-        amp = det.snr(t)[i] / det.sigma(t)  # complex least-squares amplitude and phase
-        model = amp * t * np.exp(-2j * np.pi * det.f * i / det.fs)
+        model = fitted_model(det, c, ti)
         data = np.fft.irfft(det.d * det.fs - model * det.fs, det.n)
         res.append(whiten(data, det.fs, det.S, det.fmin, 400))
     a, b = res

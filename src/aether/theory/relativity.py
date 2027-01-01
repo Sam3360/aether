@@ -116,6 +116,36 @@ def light_deflection(name: str, b: float, param: float = 0.0, mass: float = 1.0,
     return float(sol.t_events[0][0] - np.pi)
 
 
+def light_path(name: str, b: float, param: float = 0.0, mass: float = 1.0) -> dict:
+    """Trajectory (r, phi) of a ray from far away; ends on escape or at the horizon."""
+    f, df = metric_functions(name, mass, param)
+    if b <= 0:
+        raise ValueError("impact parameter must be positive")
+    photon_sphere(name, param, mass)  # raises outside the validity range
+
+    def rhs(_, y):
+        u, du = y
+        rr = 1 / max(u, 1e-12)
+        return [du, -u * f(rr) + 0.5 * df(rr)]
+
+    def escaped(_, y):
+        return y[0] - 1 / (40 * mass)
+
+    def horizon(_, y):
+        return f(1 / max(y[0], 1e-12))
+
+    escaped.terminal, escaped.direction = True, -1
+    horizon.terminal = True
+    u0 = 1 / (40 * mass)
+    du0 = np.sqrt(1 / b**2 - u0**2 * f(1 / u0))
+    sol = solve_ivp(rhs, (0, 12 * np.pi), [u0, du0], events=(escaped, horizon), rtol=1e-10, atol=1e-12,
+                    max_step=0.02, method="DOP853")
+    if not sol.success:
+        raise ArithmeticError(sol.message)
+    outcome = "captured" if sol.t_events[1].size else "escaped" if sol.t_events[0].size else "still orbiting"
+    return {"r": (1 / sol.y[0]).tolist(), "phi": sol.t.tolist(), "outcome": outcome}
+
+
 def perihelion_advance(a: float, e: float, mass: float = 1.0) -> float:
     """Schwarzschild advance per orbit from numerically integrating u'' + u = M/L^2 + 3Mu^2."""
     r_p, r_a = a * (1 - e), a * (1 + e)
