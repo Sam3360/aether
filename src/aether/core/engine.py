@@ -3,8 +3,6 @@ from __future__ import annotations
 
 import json
 import platform
-import shutil
-import tempfile
 import time
 import traceback
 from importlib import metadata, resources
@@ -16,6 +14,9 @@ import numpy as np
 from .. import __version__
 from ..data import datasets, literature
 from ..data.gwosc import GWOSC, ArchiveError, NetworkError
+from ..integrations import diagnostics
+from ..integrations.memory import Memory
+from ..journal import writer as journal
 from ..observation import anomaly, signal
 from ..research import hypotheses, reports
 from ..research.plots import analysis_plot
@@ -49,7 +50,10 @@ class Engine:
         self.client = client or GWOSC(interval=cfg.request_interval_seconds)
         ref = json.loads(resources.files("aether.data").joinpath("reference_events.json").read_text(encoding="utf-8"))
         for name, gps in ref["events"].items():
-            db.run("INSERT OR IGNORE INTO catalogue VALUES(?,?,?,?)", name, gps, ref["source"], now())
+            db.run("INSERT OR IGNORE INTO catalogue(name,gps,source,retrieved_at) VALUES(?,?,?,?)",
+                   name, gps["gps"], ref["source"], now())
+            db.run("UPDATE catalogue SET params=? WHERE name=? AND params IS NULL", json.dumps(gps), name)
+        self.memory = Memory(cfg.data / "memory.json", cfg.memobox)
 
     # ---- experiment wrapper --------------------------------------------------
     def _experiment(self, kind: str, objective: str, config: dict, body, ids: tuple[str, ...] = ()) -> str:
@@ -60,40 +64,63 @@ class Engine:
         except Exception as exc:  # recorded, never converted into a success
             self.db.finish_experiment(eid, "FAILED", "Execution failed", None, traceback.format_exc())
             self.db.log("ERROR", f"{eid} failed: {exc}")
-        reports.render(self.db, eid, self.cfg.report_dir)
+            self._diagnose(eid, exc)
+        self.record(eid)
         return eid
+
+    def _diagnose(self, ref: str, exc: BaseException) -> None:
+        text = diagnostics.explain(exc, self.cfg.whyfail, self.cfg.whyfail_locals)
+        if text:
+            self.db.run("INSERT INTO diagnostics(ref,at,text) VALUES(?,?,?)", ref, now(), text)
+
+    def record(self, eid: str) -> None:
+        """Report, journal notebook and memory. A problem here is logged and never alters the experiment."""
+        try:
+            path = reports.render(self.db, eid, self.cfg.report_dir)
+            lesson = journal.experiment_note(self.db, eid, path.read_text(encoding="utf-8"))
+            e = self.db.experiment(eid)
+            subject = e["config"].get("event") or e["config"].get("model") or e["config"].get("parent", "")
+            self.memory.remember("experiment", eid, f"{subject}: {lesson}")
+        except Exception as exc:
+            self.db.log("ERROR", f"could not record {eid} in the journal: {exc}")
 
     # ---- observation laboratory ----------------------------------------------
     def event_datasets(self, event: str) -> dict[str, dict]:
         rows = self.db.all("SELECT * FROM datasets WHERE event=? ORDER BY rowid", event)
         return {r["detector"]: r for r in rows}
 
+    def pair(self, event: str) -> list[dict]:
+        """The two detectors to analyse, preferring the LIGO pair."""
+        rows = self.event_datasets(event)
+        return [rows[k] for k in ("H1", "L1", "V1") if k in rows][:2]
+
     def _load(self, rows: list[dict]) -> list[anomaly.Filtered]:
         out = [signal.load_strain(datasets.verified_path(r), self.cfg.max_samples) for r in rows]
         a, b = out
         if a.gps_start != b.gps_start or a.fs != b.fs or len(a.data) != len(b.data):
-            raise signal.DataError("H1 and L1 segments are not aligned")
+            raise signal.DataError("detector segments are not aligned")
         return [anomaly.Filtered(s) for s in out]
 
     def queue_analysis(self, event: str) -> bool:
         """Keyed on the data checksums, so genuinely new data is analysed again."""
-        rows = self.event_datasets(event)
-        if not {"H1", "L1"} <= rows.keys():
+        pair = self.pair(event)
+        if len(pair) < 2:
             return False
         return self.db.enqueue("analyse", {"event": event, "software": __version__,
-                                           "data": [rows["H1"]["sha256"], rows["L1"]["sha256"]]}, 80)
+                                           "data": [r["sha256"] for r in pair]}, 80)
 
     def analyse(self, event: str) -> str:
-        rows = self.event_datasets(event)
-        if not {"H1", "L1"} <= rows.keys():
-            raise signal.DataError(f"{event}: H1 and L1 datasets are both required, have {sorted(rows) or 'none'}")
-        pair = [rows["H1"], rows["L1"]]
+        pair = self.pair(event)
+        if len(pair) < 2:
+            raise signal.DataError(f"{event}: datasets from two of H1, L1, V1 are required, have "
+                                   f"{sorted(self.event_datasets(event)) or 'none'}")
+        names = [r["detector"] for r in pair]
         config = {"event": event, "bank": "24 total masses 14-100 Msun x q(1,0.6,0.35)", "band_hz": [30, 1024],
                   "psd_segment_s": 4, "slide_step_s": 0.1, "coincidence_window_s": anomaly.LAG_S,
                   "alpha": self.cfg.alpha, "sha256": [r["sha256"] for r in pair]}
         hid = hypotheses.propose(self.db, "observation", f"residual:{pair[0]['sha256'][:12]}:{pair[1]['sha256'][:12]}", {
             "description": f"{event}: strain left after removing the best compact-binary template contains "
-                           "structure common to H1 and L1",
+                           f"structure common to {names[0]} and {names[1]}",
             "formulation": "max |corr(r_H(t), r_L(t+tau))| in 0.2 s at the trigger, |tau| <= 15 ms",
             "observations": "none yet; registered before the residual is computed",
             "explanations": ["detector noise", "template mismatch (spin, precession, higher modes, eccentricity)",
@@ -103,6 +130,7 @@ class Engine:
             "validation_plan": "compare with off-source windows of the same data",
             "counterarguments": "a non-spinning template is expected to leave some residual",
             "confidence": "no prior evidence",
+            "next_experiment": "repeat the residual test at other window lengths if the result is inconclusive",
         })
 
         def body(eid: str):
@@ -118,8 +146,11 @@ class Engine:
                 "data_quality": {x.s.detector: {"dq_pass": x.s.dq_ok, "hardware_injection": x.s.hw_injection,
                                                 "warnings": x.s.warnings} for x in (h, l)},
                 "noise": {x.s.detector: signal.noise_statistics(x.white, x.fs) for x in (h, l)},
-                "plots": [plot.name],
+                "plots": [plot.name], "detectors": names,
             }
+            rep = self.reproduction(event, c.statistic, gps)
+            if rep:
+                results["reproduction"] = rep
             modelled = c.false_alarm_probability <= self.cfg.alpha
             unmodelled = ep["false_alarm_probability"] <= self.cfg.alpha
             if not (h.s.dq_ok and l.s.dq_ok):
@@ -129,14 +160,14 @@ class Engine:
             else:
                 state, concl = "NO_ANOMALY", "No significant anomaly identified"
             p = res["p_value"]
-            status = "REQUIRES_REVIEW" if p <= 0.01 else "NOT_SUPPORTED" if p > 0.05 else "INCONCLUSIVE"
+            status = "REQUIRES_REVIEW" if p <= 0.01 else "CONTRADICTED" if p > 0.05 else "INCONCLUSIVE"
             hypotheses.revise(self.db, hid, status, f"residual correlation p = {p:.3f} in {eid}")
             hypotheses.add_evidence(self.db, hid, eid, p <= 0.01, f"residual p-value {p:.3f}")
             self.db.run("INSERT INTO findings(experiment_id,summary,state,data,created_at) VALUES(?,?,?,?,?)", eid,
                         f"{event}: coincident statistic {c.statistic:.2f}", state, json.dumps(plain(c.to_dict())), now())
             return state, concl, results
 
-        eid = self._experiment("analysis", f"Search {event} H1/L1 strain for coincident transients and residual "
+        eid = self._experiment("analysis", f"Search {event} {names[0]}/{names[1]} strain for coincident transients and residual "
                                "structure.", config, body, tuple(r["id"] for r in pair))
         if self.db.experiment(eid)["state"] == "CANDIDATE":
             self.db.enqueue("validate", {"experiment": eid}, 70)
@@ -151,11 +182,12 @@ class Engine:
         if parent["state"] != "CANDIDATE":
             raise ValueError(f"only CANDIDATE experiments can be validated; {parent_id} is {parent['state']}")
         rows = {d["detector"]: d for d in parent["datasets"]}
+        pair = [rows[k] for k in ("H1", "L1", "V1") if k in rows][:2]
         config = {"parent": parent_id, "alpha": self.cfg.alpha, "injections": self.cfg.injections,
                   "noise_trials": self.cfg.noise_trials, "seed": self.cfg.seed}
 
         def body(eid: str):
-            h, l = self._load([rows["H1"], rows["L1"]])
+            h, l = self._load(pair)
             c = anomaly.Coincidence(**parent["results"]["matched_filter"])
             checks = validation.validate_candidate(h, l, c, self.cfg.alpha, self.cfg.injections,
                                                    self.cfg.noise_trials, self.cfg.seed)
@@ -187,6 +219,93 @@ class Engine:
         return self._experiment("validation", f"Independent checks of candidate {parent_id}.", config, body,
                                 tuple(d["id"] for d in rows.values()))
 
+    def reproduction(self, event: str, statistic: float, gps: float) -> dict | None:
+        """Compare with published values AFTER analysing. Tolerances are fixed: 0.1 s and 20% in SNR."""
+        row = self.db.one("SELECT * FROM catalogue WHERE name=?", event)
+        published = json.loads(row["params"]) if row and row["params"] else {}
+        snr = published.get("network_matched_filter_snr")
+        if snr is None:
+            return None
+        offset, deficit = gps - row["gps"], statistic / snr - 1
+        differences = []
+        if abs(offset) > 0.1:
+            differences.append(f"trigger time differs by {offset:+.3f} s")
+        if abs(deficit) > 0.2:
+            differences.append(f"statistic {statistic:.2f} differs from published SNR {snr} by {100 * deficit:+.0f}%")
+        return {"event": event, "published_snr": snr, "measured_snr": statistic, "published_gps": row["gps"],
+                "time_offset_s": offset, "snr_difference_percent": 100 * deficit, "differences": differences,
+                "reproduced": not differences, "reference": row["source"],
+                "caveat": "published SNRs use spinning templates and longer data; this is a screening comparison"}
+
+    def followup(self, parent_id: str) -> str:
+        """After a failed reproduction: does a finer template bank recover the published strength?"""
+        parent = self.db.experiment(parent_id)
+        rep = ((parent or {}).get("results") or {}).get("reproduction")
+        if not rep or rep["reproduced"]:
+            raise ValueError(f"{parent_id} has no failed reproduction to follow up")
+        before = parent["results"]["matched_filter"]
+        M = before["m1"] + before["m2"]
+        config = {"parent": parent_id, "event": parent["config"]["event"], "mass_range": [0.6 * M, 1.8 * M],
+                  "n_masses": 30, "mass_ratios": [1, .8, .6, .45, .35, .25], "sha256": parent["config"]["sha256"]}
+        hid = hypotheses.propose(self.db, "observation", f"spacing:{parent_id}", {
+            "description": f"{config['event']}: the low statistic is caused by coarse template spacing",
+            "formulation": "refined-bank statistic within 20% of the published SNR",
+            "observations": f"failed reproduction in {parent_id}",
+            "explanations": ["template spacing", "missing spin or higher-order waveform terms", "short data segment"],
+            "prediction": "a denser bank raises the statistic to within 20% of published",
+            "falsification": "it stays more than 20% below", "validation_plan": "same data, denser bank",
+            "counterarguments": "a denser bank also adds trials", "confidence": "untested",
+            "next_experiment": "spin-aligned waveforms (not implemented) if this is contradicted",
+        })
+
+        def body(eid: str):
+            rows = {d["detector"]: d for d in parent["datasets"]}
+            h, l = self._load([rows[k] for k in parent["results"].get("detectors", ["H1", "L1"])])
+            bank = anomaly.template_bank((0.6 * M, 1.8 * M), 30, tuple(config["mass_ratios"]))
+            c = anomaly.matched_filter_search(h, l, bank)
+            supported = abs(c.statistic / rep["published_snr"] - 1) <= 0.2
+            hypotheses.revise(self.db, hid, "SUPPORTED" if supported else "CONTRADICTED",
+                              f"refined statistic {c.statistic:.2f} in {eid}")
+            hypotheses.add_evidence(self.db, hid, eid, supported, f"refined-bank statistic {c.statistic:.2f}")
+            results = {"refined": {"statistic": c.statistic, "before": before["statistic"],
+                                   "published": rep["published_snr"], "supported": supported,
+                                   "templates": len(bank), "fap": c.false_alarm_probability},
+                       "note": "the original failed reproduction stands; this is a separate diagnostic"}
+            return "SUCCESS", "Known behaviour reproduced" if supported else "Hypothesis rejected", results
+
+        return self._experiment("followup", f"Diagnose the failed reproduction in {parent_id}.", config, body,
+                                tuple(d["id"] for d in parent["datasets"]))
+
+    def residual_followup(self, parent_id: str) -> str:
+        parent = self.db.experiment(parent_id)
+        if not parent or parent["kind"] != "analysis" or not parent["results"]:
+            raise ValueError(f"{parent_id} is not a finished analysis")
+        config = {"parent": parent_id, "event": parent["config"]["event"], "windows_s": [0.1, 0.4],
+                  "criterion": "p <= 0.025 (Bonferroni over two windows)"}
+
+        def body(eid: str):
+            rows = {d["detector"]: d for d in parent["datasets"]}
+            h, l = self._load([rows[k] for k in parent["results"].get("detectors", ["H1", "L1"])])
+            c = anomaly.Coincidence(**parent["results"]["matched_filter"])
+            out = [{"window_s": w, **anomaly.residual_coherence(h, l, c, w)} for w in config["windows_s"]]
+            if min(x["p_value"] for x in out) <= 0.025:
+                return "REQUIRES_REVIEW", "Candidate anomaly requiring further investigation", {"windows": out}
+            return "NO_ANOMALY", "No significant anomaly identified", {"windows": out}
+
+        return self._experiment("residual", f"Repeat the inconclusive residual test of {parent_id}.", config, body,
+                                tuple(d["id"] for d in parent["datasets"]))
+
+    def convergence(self, model: str, param: float) -> str:
+        config = {"model": model, "param": param, "reference_rtol": 1e-13}
+
+        def body(eid: str):
+            res = relativity.convergence_study(model, param)
+            if not res["converges"]:
+                return "REQUIRES_REVIEW", "Inconclusive result", res
+            return "SUCCESS", "Known behaviour reproduced", res
+
+        return self._experiment("convergence", f"Numerical stability of light deflection in {model}.", config, body)
+
     # ---- theory laboratory -----------------------------------------------------
     def theory(self, model: str, values: list[float]) -> str:
         m = relativity.REGISTRY[model]
@@ -195,13 +314,14 @@ class Engine:
                   "reference": m.reference, "limitations": m.limitations, "integrator": "DOP853 rtol=1e-11"}
         hid = None
         if m.parameter != "none":
+            trend = "increases" if model == "schwarzschild-de-sitter" else "decreases"
             hid = hypotheses.propose(self.db, "theory", f"shadow:{model}", {
-                "description": f"In the {model} metric the shadow impact parameter is smaller than Schwarzschild's "
-                               f"and decreases with {m.parameter}",
+                "description": f"In the {model} metric the shadow impact parameter {trend} "
+                               f"with {m.parameter}",
                 "formulation": "b_c = min_r r / sqrt(f(r))", "observations": "none; mathematical prediction",
                 "explanations": [m.reference, "known property of the metric, not new physics"],
-                "prediction": "a smaller black-hole shadow at fixed mass",
-                "falsification": "b_c does not decrease monotonically, or an independent mass measurement with a "
+                "prediction": f"the black-hole shadow {trend} at fixed mass",
+                "falsification": "b_c does not follow that trend monotonically, or an independent mass measurement with a "
                                  "shadow size excludes the change",
                 "validation_plan": "numerical parameter study; observational comparison is not implemented",
                 "counterarguments": m.limitations, "confidence": "untested against observations",
@@ -217,7 +337,7 @@ class Engine:
                 return "FAILED", "Execution failed", results
             if hid:
                 b = [row["shadow_b"] for row in sorted(results["study"], key=lambda x: x["parameter"])]
-                holds = all(y < x for x, y in zip(b, b[1:]))
+                holds = all((y > x) if model == "schwarzschild-de-sitter" else (y < x) for x, y in zip(b, b[1:]))
                 status = "INCONCLUSIVE" if holds else "REJECTED"
                 hypotheses.revise(self.db, hid, status, f"mathematical prediction {'held' if holds else 'failed'}; "
                                   "no observational test performed")
@@ -234,7 +354,9 @@ class Engine:
         queued = 0
         for e in events:
             if e["gps"] is not None:
-                self.db.run("INSERT OR REPLACE INTO catalogue VALUES(?,?,?,?)", e["name"], e["gps"], "GWOSC API v2", now())
+                self.db.run("INSERT OR REPLACE INTO catalogue(name,gps,source,retrieved_at,params) VALUES(?,?,?,?,?)",
+                            e["name"], e["gps"], "GWOSC API v2", now(),
+                            json.dumps({**e.get("params", {}), "gps": e["gps"]}))
         for e in events:
             if queued >= self.cfg.new_events_per_scan:
                 break
@@ -244,22 +366,46 @@ class Engine:
 
     def download(self, event: str, version: str) -> None:
         files = self.client.strain_files(version)
-        if set(files) != {"H1", "L1"}:
-            raise ArchiveError(f"{version}: no 32 s 4 kHz HDF5 pair for H1 and L1 (found {sorted(files)})")
+        if len(files) < 2:
+            raise ArchiveError(f"{version}: fewer than two detectors have 32 s 4 kHz HDF5 files ({sorted(files)})")
         room = self.cfg.max_disk_mb * 1024 * 1024 - datasets.used_bytes(self.cfg.raw_dir)
         if room <= 0:
             raise ArchiveError("configured disk limit reached")
-        with tempfile.TemporaryDirectory() as tmp:
-            got = [(u, self.client.download(u, Path(tmp) / u.rsplit("/", 1)[-1], room)) for u in files.values()]
-            for url, path in got:
+        staging = self.cfg.data / "partial" / version  # survives restarts so downloads can resume
+        for url in files.values():
+            if self.db.one("SELECT 1 FROM datasets WHERE source=?", url):
+                continue  # already cached
+            last = [0.0]
+
+            def progress(done: int, total: int | None, url: str = url) -> None:
+                if time.monotonic() - last[0] > 0.5 or done == total:
+                    last[0] = time.monotonic()
+                    self._download_state(url, event, "DOWNLOADING", done, total)
+
+            try:
+                path = self.client.download(url, staging / url.rsplit("/", 1)[-1], room, progress)
                 datasets.register(self.db, self.cfg.raw_dir, path, event, url, True)
+            except Exception as exc:
+                part = staging / (url.rsplit("/", 1)[-1] + ".part")
+                self._download_state(url, event, "INTERRUPTED" if part.exists() else "FAILED",
+                                     part.stat().st_size if part.exists() else 0, None, str(exc))
+                if isinstance(exc, signal.DataError):  # a complete but unusable file: fetch afresh next time
+                    (staging / url.rsplit("/", 1)[-1]).unlink(missing_ok=True)
+                raise
+            self._download_state(url, event, "DONE", path.stat().st_size, path.stat().st_size)
+            path.unlink()
         self.queue_analysis(event)
+
+    def _download_state(self, url: str, event: str, state: str, done: int, total: int | None,
+                        error: str | None = None) -> None:
+        self.db.run("INSERT OR REPLACE INTO downloads VALUES(?,?,?,?,?,?,?)", url, event, state, done, total,
+                    error, now())
 
     def import_directory(self, folder: Path, source: str) -> list[str]:
         """Register local strain files. Their origin is recorded as unverified."""
-        found = sorted(set(folder.glob("H-H1_*.hdf5")) | set(folder.glob("L-L1_*.hdf5")))
+        found = sorted(set(folder.glob("H-H1_*.hdf5")) | set(folder.glob("L-L1_*.hdf5")) | set(folder.glob("V-V1_*.hdf5")))
         if not found:
-            raise signal.DataError(f"no H1/L1 HDF5 strain files in {folder}")
+            raise signal.DataError(f"no H1/L1/V1 HDF5 strain files in {folder}")
         events = set()
         for path in found:
             start = signal.load_strain(path, self.cfg.max_samples).gps_start
@@ -284,6 +430,12 @@ class Engine:
                 self._require_success(self.validate(p["experiment"]))
             elif kind == "theory":
                 self._require_success(self.theory(p["model"], p["values"]))
+            elif kind == "followup":
+                self._require_success(self.followup(p["experiment"]))
+            elif kind == "residual":
+                self._require_success(self.residual_followup(p["experiment"]))
+            elif kind == "convergence":
+                self._require_success(self.convergence(p["model"], p["param"]))
             elif kind == "literature":
                 found = literature.search(p["query"])
                 if not found["searched"]:
@@ -299,9 +451,11 @@ class Engine:
             else:
                 self.db.settle(task["id"], "FAILED", f"gave up after {task['attempts']} attempts: {exc}")
             self.db.log("WARNING", f"{kind}: {exc}")
+            self._diagnose(f"task-{task['id']}", exc)
         except Exception as exc:
             self.db.settle(task["id"], "FAILED", f"{type(exc).__name__}: {exc}")
             self.db.log("ERROR", f"{kind}: {type(exc).__name__}: {exc}")
+            self._diagnose(f"task-{task['id']}", exc)
         else:
             self.db.settle(task["id"], "DONE")
 

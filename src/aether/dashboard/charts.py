@@ -1,21 +1,21 @@
-"""Matplotlib figures wrapped as a VibeUI custom widget (VibeUI has no charting)."""
+"""Matplotlib figures in native frames (VibeUI has no charting)."""
 from __future__ import annotations
 
 import tkinter as tk
 
 import numpy as np
-import vibe as vi
 from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg, NavigationToolbar2Tk
 from matplotlib.figure import Figure
 
 BG, PANEL, FG, GRID = "#0f151c", "#151e28", "#c9d4dc", "#2b3946"
-DETECTOR = {"H1": "#e0625a", "L1": "#55a8e0"}
+DETECTOR = {"H1": "#e0625a", "L1": "#55a8e0", "V1": "#b58ad9"}
 MODEL = "#e8d9a8"
 
 
-class Chart(vi.Widget):
-    def build(self, container, theme):
-        frame = tk.Frame(container, bg=PANEL)
+class Chart:
+    def __init__(self, parent: tk.Misc):
+        frame = tk.Frame(parent, bg=PANEL)
+        frame.pack(fill="both", expand=True)
         self.figure = Figure(figsize=(9, 4.8), dpi=96, facecolor=PANEL, layout="constrained")
         self.canvas = FigureCanvasTkAgg(self.figure, master=frame)
         bar = NavigationToolbar2Tk(self.canvas, frame, pack_toolbar=False)  # zoom, pan, save image
@@ -24,7 +24,6 @@ class Chart(vi.Widget):
         bar.pack(side="bottom", fill="x")
         self.canvas.get_tk_widget().pack(fill="both", expand=True)
         self.message("Nothing selected")
-        return frame
 
     def axes(self, rows: int = 1, cols: int = 1):
         self.figure.clear()

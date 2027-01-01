@@ -1,7 +1,10 @@
 # AETHER dashboard
 
+0.2.0 adds Research (scheduler, decisions, sessions, errors), Journal (with memory search) and Data pages.
+
+
 ![Overview](overview.png)
-![Strain viewer](strain.png)
+![Journal](journal.png)
 
 ## Audit of 0.1.0 (before this work)
 - Engine: `aether start`, one instance (OS file lock), SQLite task queue; stop through a flag file. **No pause.**
@@ -45,22 +48,19 @@ The API that `dashboard` starts keeps running after the window closes; end it fr
 - **Preview** (Theoretical lab): calculated on demand and labelled as not recorded.
 - Success messages appear only after the backend answers successfully.
 
-## VibeUI 3.0.0: what is used, and gaps
-Used: `Window`, `create_theme`, `sidebar`, `row`, `column`, `grid`, `card`, `tabs`, `add_label`, `add_heading`,
-`add_button`, `add_badge`, `add_dropdown`, `add_input`, `add_textarea`, `add_table`, `add_separator`,
-`add_status_bar`, `add_tooltip`, `add_widget` with a custom `Widget` (charts), `toast`, `confirm`, `save_file`.
-
-| Gap found | Workaround here | Possible VibeUI improvement |
+## Which toolkit draws what (VibeUI 3.0.0 from PyPI, public API only)
+| VibeUI | Native Tkinter/ttk (`dashboard/native.py`) | Why native |
 |---|---|---|
-| No charts | Matplotlib inside a custom `Widget` (Plotly cannot render in Tkinter; optional HTML export) | a chart widget |
-| Tables lack widths and selection callbacks | `ttk.Treeview` through `.widget` | `on_select`, column widths |
-| Tabs and textarea cannot expand | `pack_configure` (private `_nb` for tabs) | `expand=True` |
-| Readonly dropdown unreadable in custom dark themes | `ttk.Style.map` | style the readonly state |
-| Labels centre when stretched | set `anchor="w"` afterwards | `align` on labels |
-| Status bar added last gets squeezed | repack before the private `_body` | reserve its space |
-| No page switching | hide and show `column` frames | a stack/pages container |
+| window, theme, sidebar, rows, columns, grid, cards, labels, headings, buttons, badge, inputs, dropdowns, separator, tooltips, toast, confirm, save dialog | tables (`ttk.Treeview`) | no column widths, selection callback or scrolling |
+| | tabs (`ttk.Notebook`) | no public way to expand `tabs()` |
+| | long text (`tk.Text`) | textarea cannot expand or scroll |
+| | charts (Matplotlib Tk canvas) | no charting |
+| | status bar (`tk.Label`) | VibeUI's is packed after the body and gets squeezed |
+| | ttk style tweaks, label alignment | readonly dropdowns unreadable in dark themes |
 
-Private attributes (`_body`, `_nb`) tie this to 3.0.0, which is why the version is pinned.
+Native widgets live inside frames yielded by `win.column()` or inside notebook tabs, using `pack` only.
+PyPI and GitHub VibeUI both call themselves 3.0.0 but differ internally; publishing GitHub's as a new version
+would change what this dashboard runs against.
 
 ## Troubleshooting
 - **BACKEND OFFLINE**: run `aether --home <folder> serve` and read `<folder>/data/api.log`.
@@ -71,7 +71,7 @@ Private attributes (`_body`, `_nb`) tie this to 3.0.0, which is why the version 
 - **dashboard dependencies missing**: `pip install ".[dashboard]"`.
 
 ## Known limitations
-- Not tested on Windows; tested on Linux under a virtual display. Designed at 1280x860, no scrolling pages.
+- Not tested on Windows; tested on Linux under a virtual display. Minimum window 1100x760; pages do not scroll.
 - Live GWOSC, arXiv and Crossref have still not been exercised successfully.
 - Settings are read-only. Reports export as Markdown and PNG only.
 - No theory-versus-observation comparison, no published-parameter comparison beyond event GPS time.

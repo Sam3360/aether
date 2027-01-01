@@ -4,7 +4,10 @@ from __future__ import annotations
 import json
 import os
 import secrets
+import signal
+import ssl
 import sys
+import time
 import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -19,8 +22,8 @@ from . import series, service
 HOST = "127.0.0.1"
 
 
-def token_for(home: Path) -> str:
-    path = home / "data" / "api.token"
+def token_for(data: Path) -> str:
+    path = data / "api.token"
     if not path.exists():
         path.parent.mkdir(parents=True, exist_ok=True)
         fd = os.open(path, os.O_WRONLY | os.O_CREAT, 0o600)
@@ -64,13 +67,32 @@ def route(cfg: Config, db: Database, method: str, parts: list[str], query: dict,
         return service.models()
     elif head == "preview":
         return series.theory(query.get("model", ""), float(query.get("param", 0)), float(query.get("b", 6)))
+    elif head == "scheduler":
+        return service.scheduler_view(cfg, db)
+    elif head == "journal":
+        return service.journal_entry(db, rest[0]) if rest else service.journal_list(db)
+    elif head == "data":
+        return service.data_view(cfg, db)
+    elif head == "memory":
+        return service.memory_search(cfg, query.get("q", ""))
     elif head == "config":
         return service.config_view(cfg)
     raise service.NotFound("no such endpoint")
 
 
-def make_server(cfg: Config, port: int) -> ThreadingHTTPServer:
-    token = token_for(cfg.home)
+def make_server(cfg: Config, port: int, host: str = HOST, certfile: str | None = None,
+                keyfile: str | None = None, allowed_hosts: tuple[str, ...] = ()) -> ThreadingHTTPServer:
+    """Loopback by default. Any other bind address requires TLS and explicit opt-in."""
+    local = host in (HOST, "localhost")
+    if not local:
+        if not (certfile and keyfile):
+            raise ValueError("refusing a non-local bind without --certfile and --keyfile")
+        if os.environ.get("AETHER_ALLOW_REMOTE") != "1":
+            raise ValueError("refusing a non-local bind: set AETHER_ALLOW_REMOTE=1 to confirm")
+    accepted = {HOST, "localhost", *allowed_hosts}
+    token = os.environ.get("AETHER_API_TOKEN") or token_for(cfg.data)
+    if len(token) < 24:
+        raise ValueError("the API token must be at least 24 characters")
     Database(cfg.db_path).close()
 
     class Handler(BaseHTTPRequestHandler):
@@ -90,9 +112,10 @@ def make_server(cfg: Config, port: int) -> ThreadingHTTPServer:
         def _handle(self, method: str) -> None:
             host = self.headers.get("Host", "").rsplit(":", 1)[0]
             auth = self.headers.get("Authorization", "")
-            if host not in (HOST, "localhost"):  # blocks DNS rebinding
+            if host not in accepted:  # blocks DNS rebinding
                 return self._reply(403, {"error": "forbidden host"})
             if not secrets.compare_digest(auth.encode(), f"Bearer {token}".encode()):
+                time.sleep(0.5)  # slows guessing
                 return self._reply(401, {"error": "missing or wrong token"})
             db = None
             try:
@@ -130,17 +153,25 @@ def make_server(cfg: Config, port: int) -> ThreadingHTTPServer:
         def do_POST(self) -> None:
             self._handle("POST")
 
-    return ThreadingHTTPServer((HOST, port), Handler)
+    server = ThreadingHTTPServer((host, port), Handler)
+    if certfile:
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.minimum_version = ssl.TLSVersion.TLSv1_2
+        context.load_cert_chain(certfile, keyfile)
+        server.socket = context.wrap_socket(server.socket, server_side=True, do_handshake_on_connect=False)
+    return server
 
 
-def serve(cfg: Config, port: int) -> int:
-    lock = Lock(cfg.home / "data" / "api.lock")
+def serve(cfg: Config, port: int, **options: object) -> int:
+    lock = Lock(cfg.data / "api.lock")
     if not lock.acquire():
         print("an API server is already running for this project", file=sys.stderr)
         return 1
     try:
-        server = make_server(cfg, port)
-        print(f"AETHER API on http://{HOST}:{port} (Ctrl+C stops the API only, not research)", flush=True)
+        server = make_server(cfg, port, **options)
+        scheme = "https" if options.get("certfile") else "http"
+        print(f"AETHER API on {scheme}://{options.get('host', HOST)}:{port} (stopping it does not stop research)", flush=True)
+        signal.signal(signal.SIGTERM, lambda *_: (_ for _ in ()).throw(KeyboardInterrupt()))
         try:
             server.serve_forever()
         except KeyboardInterrupt:

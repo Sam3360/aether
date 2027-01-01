@@ -5,7 +5,8 @@ import json
 
 from ..storage.db import Database, new_id, now
 
-STATUSES = ("PROPOSED", "UNDER_TEST", "NOT_SUPPORTED", "REJECTED", "INCONCLUSIVE", "REQUIRES_REVIEW")
+STATUSES = ("PROPOSED", "UNDER_TEST", "SUPPORTED", "INCONCLUSIVE", "CONTRADICTED", "NOT_SUPPORTED", "REJECTED",
+            "REQUIRES_REVIEW")  # SUPPORTED means supported by this evidence, never "discovered"
 REQUIRED = ("description", "formulation", "observations", "explanations", "prediction",
             "falsification", "validation_plan", "counterarguments", "confidence")
 

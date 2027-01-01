@@ -70,7 +70,7 @@ def test_auth_and_host_checks(api):
 
 def test_offline_backend_is_reported(tmp_path):
     cfg = init(tmp_path / "w")
-    server.token_for(cfg.home)
+    server.token_for(cfg.data)
     with pytest.raises(Offline):
         Client(cfg.home, 9).call("status")
 
@@ -180,8 +180,7 @@ def ui(api):
             time.sleep(0.02)
 
     yield d, pump, PAGES, cfg
-    d.pool.shutdown(wait=True, cancel_futures=True)
-    d.win.close()
+    d.close()
 
 
 def test_dashboard_renders_empty_project_and_announces_only_confirmed_success(ui):
@@ -216,10 +215,7 @@ def test_closing_the_dashboard_does_not_stop_research(ui):
     d.engine("start")
     pump(8)
     assert d.last_notice == ("success", "Engine started")
-    d.win.root.withdraw()
-    d.pool.shutdown(wait=True)
-    d.win.close()
-    d.win.close = lambda: None
+    d.close()
     assert scheduler.is_running(cfg.home)
 
 
@@ -229,3 +225,21 @@ def test_plotly_export_writes_the_supplied_data(tmp_path):
     d = {"time": [0, 1], "whitened": [1.5, -1.5], "model": [0, 0]}
     charts.plotly_html({"experiment": "EXP-x", "note": "n", "detectors": {"H1": d, "L1": d}}, tmp_path / "p.html")
     assert "EXP-x" in (tmp_path / "p.html").read_text(encoding="utf-8")
+
+
+def test_tabs_pages_and_clean_close(ui):
+    d, pump, pages, _ = ui
+    for tabs in (d.obs_tabs, d.theory_tabs, d.report_tabs):
+        for name in tabs.frames:
+            tabs.show(name)
+            assert tabs.notebook.tab(tabs.notebook.select(), "text") == name
+    for page in pages:
+        d.show(page)
+        pump(0.6)
+        assert d.frames[page].winfo_ismapped()
+    assert not getattr(d, "last_notice", None)
+    d.win.root.geometry("1100x760")
+    pump(0.5)
+    d.close()
+    d.close()  # idempotent
+    assert d.closed and d.pool._shutdown

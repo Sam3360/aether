@@ -22,6 +22,8 @@ def experiment(e: dict) -> str:
         out.append("  none recorded")
     if e.get("errors"):
         out += ["", "Error", e["errors"]]
+    if e.get("diagnostics"):
+        out += ["", "Likely cause (WhyFail; an aid, not a scientific check)", *e["diagnostics"]]
     out += ["", "Datasets"]
     out += [f"  {d['event']} {d['detector']}  sha256 {d['sha256'][:16]}…  "
             f"{'from GWOSC' if d['verified_origin'] else 'origin NOT verified'}: {d['source']}"

@@ -4,7 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "aether-research"
-version = "0.1.0"
+version = "0.2.0"
+license = { text = "MIT" }
 description = "Autonomous Exploration of Theoretical and Empirical Relativity"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -16,7 +17,9 @@ dependencies = [
 [project.optional-dependencies]
 dashboard = ["vibeUI==3.0.0"]
 plotly = ["plotly>=5.20,<7"]
-test = ["pytest>=8,<10", "vibeUI==3.0.0", "plotly>=5.20,<7"]
+integrations = ["neonprint>=0.1,<0.2", "whyfail>=3.0,<4", "memobox>=0.1.1,<0.2"]
+all = ["aether-research[dashboard,plotly,integrations]"]
+test = ["pytest>=8,<10", "aether-research[dashboard,plotly,integrations]"]
 
 [project.scripts]
 aether = "aether.cli.main:main"

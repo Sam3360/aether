@@ -17,6 +17,9 @@ LIMITS = {
                 "A statistically unusual result is not by itself astrophysically meaningful.",
     "validation": "All checks reuse the same two detectors and whitening. Excess power is template-free but not an "
                   "independent observation. Noise controls are simulated Gaussian noise and do not contain glitches.",
+    "followup": "Diagnostic run made after seeing the first result; it does not replace the failed reproduction.",
+    "residual": "Same data as the parent analysis, so not an independent observation.",
+    "convergence": "Numerical accuracy only; says nothing about whether a model describes nature.",
     "theory": "Static, spherically symmetric test-field calculations; results do not test any model against data.",
 }
 

@@ -11,15 +11,16 @@ import tkinter as tk
 import webbrowser
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from tkinter import ttk
 
 import vibe as vi
 
-from . import charts, format as fmt
+from ..core.config import Config
+from . import charts, native
+from . import format as fmt
 from .client import ApiError, Client, Offline
 
-PAGES = ("Overview", "Observational lab", "Theoretical lab", "Experiments", "Hypotheses", "Timeline", "Reports",
-         "Settings")
+PAGES = ("Overview", "Research", "Observational lab", "Theoretical lab", "Experiments", "Hypotheses", "Journal",
+         "Data", "Timeline", "Reports", "Settings")
 FONT = "Segoe UI" if sys.platform == "win32" else "DejaVu Sans"
 
 vi.create_theme("aether", background="#0f151c", surface="#151e28", text="#dbe4ea", muted="#8d9dab",
@@ -27,52 +28,35 @@ vi.create_theme("aether", background="#0f151c", surface="#151e28", text="#dbe4ea
                 warning="#d2a857", font_family=FONT)
 
 
-class Table:
-    """VibeUI table plus column widths, row identity, selection and a scrollbar-free wheel scroll."""
-
-    def __init__(self, win: vi.Window, columns: list[tuple[str, int]], height: int, on_select=None):
-        self.table = win.add_table([c for c, _ in columns], height=height)
-        self.tree = self.table.widget
-        for name, width in columns:
-            self.tree.column(name, width=width, stretch=True)
-        self.tree.pack_configure(fill="x")
-        self.ids: dict[str, str] = {}
-        self.selected: str | None = None
-        self.on_select = on_select
-        self.tree.bind("<<TreeviewSelect>>", self._picked)
-
-    def _picked(self, _=None) -> None:
-        sel = self.tree.selection()
-        if sel and self.ids.get(sel[0]) != self.selected:
-            self.selected = self.ids.get(sel[0])
-            if self.on_select and self.selected:
-                self.on_select(self.selected)
-
-    def fill(self, rows: list[tuple[str, list]]) -> None:
-        self.table.set_rows([r for _, r in rows])
-        items = self.tree.get_children()
-        self.ids = {item: key for item, (key, _) in zip(items, rows)}
-        for item, key in self.ids.items():
-            if key == self.selected:
-                self.tree.selection_set(item)
-                self.tree.see(item)
-
-
 class Dashboard:
     def __init__(self, client: Client):
         self.client = client
         self.win = vi.Window("AETHER", size=(1280, 860), theme="aether")
-        self.win.set_min_size(1024, 720)
+        self.win.set_min_size(1100, 760)
         self.pool = ThreadPoolExecutor(max_workers=3)
         self.results: queue.Queue = queue.Queue()
         self.online: bool | None = None
         self.state, self.revision, self.page = "unknown", None, PAGES[0]
         self.busy: set[str] = set()
         self.series: dict = {}
+        self.closed = False
+        self._after: dict[str, str] = {}
+        native.style(self.win.root, FONT)
         self._build()
         self._polish()
-        self.win.root.after(80, self._drain)
+        self.win.on_close(self.close)
+        self._drain()
         self._tick()
+
+    def close(self) -> None:
+        """Cancel timers, stop worker threads and destroy the window. Never stops the engine or API."""
+        if self.closed:
+            return
+        self.closed = True
+        for handle in self._after.values():
+            self.win.root.after_cancel(handle)
+        self.pool.shutdown(wait=False, cancel_futures=True)
+        self.win.close()
 
     # ---- async plumbing: network never runs on the Tk thread ----------------
     def ask(self, fn, done, key: str | None = None, fail=None) -> None:
@@ -80,6 +64,8 @@ class Dashboard:
             if key in self.busy:
                 return
             self.busy.add(key)
+        if self.closed:
+            return
         future = self.pool.submit(fn)
         future.add_done_callback(lambda f: self.results.put((f, done, key, fail)))
 
@@ -100,7 +86,8 @@ class Dashboard:
                     self.notify(str(exc), "error")
             except Exception as exc:  # shown, never swallowed
                 self.notify(f"{type(exc).__name__}: {exc}", "error")
-        self.win.root.after(80, self._drain)
+        if not self.closed:
+            self._after["drain"] = self.win.root.after(80, self._drain)
 
     def notify(self, message: str, kind: str = "info") -> None:
         self.last_notice = (kind, message)
@@ -109,17 +96,21 @@ class Dashboard:
     # ---- layout -------------------------------------------------------------
     def _build(self) -> None:
         w = self.win
-        self.status_bar = w.add_status_bar("Connecting…")
-        self.status_bar.pack_configure(before=w._body)
+        # VibeUI's status bar is packed after the body and gets squeezed, so a native label is reserved first
+        self.status = tk.StringVar(value="Connecting…")
+        bar = tk.Label(w.root, textvariable=self.status, anchor="w", bg=native.PANEL, fg=native.MUTED, padx=10, pady=4)
+        first = w.root.pack_slaves()
+        bar.pack(side="bottom", fill="x", **({"before": first[0]} if first else {}))
         with w.row(gap=14, expand=True):
             with w.sidebar(width=190, gap=2):
                 w.add_label("AETHER", size="xl", bold=True)
                 w.add_label("Relativity research", size="sm", color="#8d9dab")
                 w.add_separator()
                 self.nav = {p: w.add_button(p, variant="ghost", on_click=lambda p=p: self.show(p)) for p in PAGES}
-                for b in self.nav.values():
+                for name, b in self.nav.items():
                     b.pack_configure(fill="x")
-                    b.config(anchor="w")
+                    b.config(anchor="w", pady=5)
+                    b.bind("<Leave>", lambda _e, n=name: self._paint(n), add="+")
             with w.column(expand=True, gap=6) as main:
                 main.pack_configure(side="left")
                 with w.row(gap=8, align="center"):
@@ -139,54 +130,35 @@ class Dashboard:
         self.show(PAGES[0])
 
     def _polish(self) -> None:
-        """Gaps in VibeUI styling: readonly dropdowns, borders, disabled buttons, left alignment."""
-        s = ttk.Style(self.win.root)
-        s.map("Vibe.TCombobox", fieldbackground=[("readonly", "#151e28")], foreground=[("readonly", "#dbe4ea")],
-              selectbackground=[("readonly", "#151e28")], selectforeground=[("readonly", "#dbe4ea")])
-        s.configure("Vibe.TCombobox", arrowcolor="#dbe4ea", bordercolor="#2b3946", lightcolor="#151e28",
-                    darkcolor="#151e28")
-        flat = {"bordercolor": "#2b3946", "lightcolor": "#151e28", "darkcolor": "#151e28"}
-        for style in ("Vibe.Treeview", "Vibe.Treeview.Heading", "Vibe.TNotebook", "Vibe.TNotebook.Tab"):
-            s.configure(style, **flat)
-        s.configure("Vibe.Treeview.Heading", relief="flat")
-        s.configure("TSeparator", background="#2b3946")
-
-        def left(widget: tk.Widget) -> None:
+        """Left-align text and dim disabled buttons (neither is configurable through VibeUI)."""
+        def walk(widget: tk.Misc) -> None:
             if isinstance(widget, tk.Label):
                 widget.config(anchor="w")
             if isinstance(widget, tk.Button):
                 widget.config(disabledforeground="#5d6d7a")
             for child in widget.winfo_children():
-                left(child)
+                walk(child)
 
-        left(self.win.root)
-
-    def _text(self, rows: int) -> vi.widgets.TextArea:
-        area = self.win.add_textarea(rows=rows)
-        area.widget.config(font=(FONT, 10), wrap="word", state="disabled", bg="#151e28", fg="#dbe4ea", relief="flat")
-        area.widget.pack_configure(fill="both", expand=True)
-        return area
-
-    @staticmethod
-    def _write(area, text: str) -> None:
-        area.widget.config(state="normal")
-        if area.get() != text:
-            area.set(text)
-        area.widget.config(state="disabled")
+        walk(self.win.root)
 
     def _term(self, widget: tk.Widget, text: str) -> None:
         self.win.add_tooltip(widget, text)
 
-    def _tabs(self, names: list[str]):
-        tabs = self.win.tabs(names)
-        tabs._nb.pack_configure(fill="both", expand=True)  # VibeUI has no expand option for tabs
-        return tabs
+    def _table(self, columns, height: int, on_select=None, expand: bool = False) -> native.Table:
+        with native.host(self.win, expand) as frame:
+            return native.Table(frame, columns, height, on_select, expand)
 
-    def _chart(self) -> charts.Chart:
-        chart = charts.Chart()
-        self.win.add_widget(chart)
-        chart.tk_widget.pack_configure(fill="both", expand=True)
-        return chart
+    def _text(self, rows: int) -> native.Text:
+        with native.host(self.win, True) as frame:
+            return native.Text(frame, rows, FONT)
+
+    def _tabs(self, names: list[str]) -> native.Tabs:
+        with native.host(self.win, True) as frame:
+            return native.Tabs(frame, names)
+
+    @staticmethod
+    def _write(area: native.Text, text: str) -> None:
+        area.set(text)
 
     # ---- pages --------------------------------------------------------------
     def _page_overview(self) -> None:
@@ -195,7 +167,7 @@ class Dashboard:
         self.metrics = {}
         names = (("experiments_completed", "Completed"), ("experiments_running", "Running"),
                  ("experiments_failed", "Failed"), ("hypotheses", "Hypotheses"),
-                 ("hypotheses_awaiting_test", "Awaiting test"), ("hypotheses_rejected", "Not supported / rejected"),
+                 ("hypotheses_awaiting_test", "Awaiting test"), ("hypotheses_rejected", "Contradicted / rejected"),
                  ("hypotheses_inconclusive", "Inconclusive"), ("hypotheses_review", "Need review"))
         with w.grid(columns=4):
             for key, title in names:
@@ -204,10 +176,10 @@ class Dashboard:
                     w.add_label(title, size="sm", color="#8d9dab")
         term = w.add_label("Candidates", size="lg", bold=True)
         self._term(term, "An unusual result that passed initial screening. It is not a discovery.")
-        self.candidates = Table(w, [("Experiment", 150), ("Event", 110), ("Screening", 150), ("Validation", 190)], 5,
+        self.candidates = self._table([("Experiment", 150), ("Event", 110), ("Screening", 150), ("Validation", 190)], 5,
                                 self.open_experiment)
         w.add_label("Latest activity", size="lg", bold=True)
-        self.activity = Table(w, [("Time (UTC)", 170), ("Type", 150), ("Detail", 600)], 8)
+        self.activity = self._table([("Time (UTC)", 170), ("Type", 150), ("Detail", 600)], 8)
 
     def _page_observational(self) -> None:
         w = self.win
@@ -225,21 +197,20 @@ class Dashboard:
                          on_click=lambda: self.submit({"kind": "analyse", "event": self.event_pick.get()}))
             w.add_button("Queue archive scan", size="sm", variant="secondary",
                          on_click=lambda: self.submit({"kind": "scan"}))
-        tabs = self._tabs(["Candidate", "Strain", "Spectrum", "Spectrogram", "Noise"])
-        with tabs.tab("Candidate"):
-            self.obs_text = self._text(22)
+        self.obs_tabs = tabs = self._tabs(["Candidate", "Strain", "Spectrum", "Spectrogram", "Noise"])
+        self.obs_text = native.Text(tabs["Candidate"], 12, FONT)
         self.obs_charts = {}
         for name, draw in (("Strain", charts.strain), ("Spectrum", charts.spectrum),
                            ("Spectrogram", charts.spectrogram), ("Noise", charts.noise)):
-            with tabs.tab(name):
-                self.obs_charts[name] = (self._chart(), draw)
+            self.obs_charts[name] = (charts.Chart(tabs[name]), draw)
 
     def _page_theoretical(self) -> None:
         w = self.win
         w.add_heading("Theoretical lab", 2)
         with w.row(align="center"):
             w.add_label("Model")
-            self.model_pick = w.add_dropdown(["schwarzschild", "reissner-nordstrom", "bardeen"], default="bardeen")
+            self.model_pick = w.add_dropdown(["schwarzschild", "reissner-nordstrom", "bardeen",
+                                             "schwarzschild-de-sitter"], default="bardeen")
             self.model_pick.widget.config(state="readonly", width=20)
             w.add_label("Parameter")
             self.param = w.add_input()
@@ -251,22 +222,21 @@ class Dashboard:
         with w.row():
             w.add_button("Preview", size="sm", variant="secondary", on_click=self.preview)
             w.add_button("Queue experiment", size="sm", on_click=self.queue_theory)
-        tabs = self._tabs(["Curvature", "Light ray", "Model notes", "Recorded results"])
-        with tabs.tab("Curvature"):
-            self.curv = self._chart()
-        with tabs.tab("Light ray"):
-            self.geo = self._chart()
-        with tabs.tab("Model notes"):
-            self.model_text = self._text(18)
-        with tabs.tab("Recorded results"):
-            self.theory_table = Table(w, [("Experiment", 160), ("Model", 160), ("State", 100)], 6, self.load_theory)
-            self.theory_text = self._text(12)
-            w.add_label("Comparison with observations: unavailable. The engine does not compute one yet.", size="sm")
+        self.theory_tabs = tabs = self._tabs(["Curvature", "Light ray", "Model notes", "Recorded results"])
+        self.curv = charts.Chart(tabs["Curvature"])
+        self.geo = charts.Chart(tabs["Light ray"])
+        self.model_text = native.Text(tabs["Model notes"], 10, FONT)
+        results = tabs["Recorded results"]
+        self.theory_table = native.Table(results, [("Experiment", 160), ("Model", 220), ("State", 120)], 6,
+                                         self.load_theory)
+        tk.Label(results, text="Comparison with observations: unavailable. The engine does not compute one.",
+                 bg=native.BG, fg=native.MUTED, anchor="w").pack(side="bottom", fill="x")
+        self.theory_text = native.Text(results, 8, FONT)
 
     def _page_experiments(self) -> None:
         w = self.win
         w.add_heading("Experiments", 2)
-        self.exp_table = Table(w, [("ID", 125), ("Type", 80), ("Subject", 130), ("State", 185), ("Validation", 185),
+        self.exp_table = self._table([("ID", 125), ("Type", 80), ("Subject", 130), ("State", 185), ("Validation", 185),
                                    ("Started (UTC)", 135), ("Finished (UTC)", 135)], 9, self.load_experiment)
         with w.row():
             self.validate_btn = w.add_button("Run validation", size="sm", on_click=self.validate)
@@ -281,14 +251,14 @@ class Dashboard:
         w.add_heading("Hypotheses", 2)
         with w.row(align="center"):
             w.add_label("Status")
-            self.h_status = w.add_dropdown(["all", "PROPOSED", "UNDER_TEST", "NOT_SUPPORTED", "REJECTED",
+            self.h_status = w.add_dropdown(["all", "PROPOSED", "UNDER_TEST", "SUPPORTED", "CONTRADICTED", "NOT_SUPPORTED", "REJECTED",
                                             "INCONCLUSIVE", "REQUIRES_REVIEW"], default="all",
                                            on_change=lambda _: self.fill_hypotheses())
             w.add_label("Area")
             self.h_area = w.add_dropdown(["all", "observation", "theory"], default="all",
                                          on_change=lambda _: self.fill_hypotheses())
         self.hyp_rows: list[dict] = []
-        self.hyp_table = Table(w, [("ID", 140), ("Area", 110), ("Status", 150), ("Statement", 600)], 7,
+        self.hyp_table = self._table([("ID", 140), ("Area", 110), ("Status", 150), ("Statement", 600)], 7,
                                self.load_hypothesis)
         self.hyp_text = self._text(20)
 
@@ -301,23 +271,58 @@ class Dashboard:
                                           "data registered", "hypothesis", "validation", "report", "engine"],
                                          default="all", on_change=lambda _: self.fill_timeline())
         self.events: list[dict] = []
-        self.timeline_table = Table(w, [("Time (UTC)", 170), ("Type", 150), ("Reference", 140), ("Detail", 520)], 18,
+        self.timeline_table = self._table([("Time (UTC)", 170), ("Type", 150), ("Reference", 140), ("Detail", 520)], 18,
                                     self.show_event)
         self.timeline_text = self._text(5)
 
     def _page_reports(self) -> None:
         w = self.win
         w.add_heading("Reports", 2)
-        self.report_table = Table(w, [("Experiment", 160), ("Type", 100), ("Subject", 150), ("State", 160)], 7,
+        self.report_table = self._table([("Experiment", 160), ("Type", 100), ("Subject", 150), ("State", 160)], 7,
                                   self.load_report)
         with w.row():
             w.add_button("Export report…", size="sm", on_click=self.export_report)
         self.report: dict | None = None
-        tabs = self._tabs(["Text", "Figure"])
-        with tabs.tab("Text"):
-            self.report_text = self._text(18)
-        with tabs.tab("Figure"):
-            self.report_chart = self._chart()
+        self.report_tabs = tabs = self._tabs(["Text", "Figure"])
+        self.report_text = native.Text(tabs["Text"], 12, FONT)
+        self.report_chart = charts.Chart(tabs["Figure"])
+
+    def _page_research(self) -> None:
+        w = self.win
+        w.add_heading("Autonomous research", 2)
+        self.research_text = self._text(11)
+        tabs = self._tabs(["Decisions", "Sessions", "Errors and recovery"])
+        self.decision_table = native.Table(tabs["Decisions"], [("Time (UTC)", 150), ("Task", 100), ("Reason", 700)],
+                                           8, expand=True)
+        self.session_table = native.Table(tabs["Sessions"], [("Session", 130), ("Started", 170), ("Ended", 170),
+                                                             ("End reason", 200), ("Last checkpoint", 170)], 8,
+                                          expand=True)
+        self.error_table = native.Table(tabs["Errors and recovery"], [("Time (UTC)", 150), ("Level", 80),
+                                                                      ("Message", 700)], 8, expand=True)
+
+    def _page_journal(self) -> None:
+        w = self.win
+        w.add_heading("Research journal", 2)
+        with w.row(align="center"):
+            w.add_label("Show")
+            self.j_kind = w.add_dropdown(["all", "experiment", "daily", "weekly", "hypotheses", "datasets"],
+                                         default="all", on_change=lambda _: self.fill_journal())
+            w.add_label("Search memory")
+            self.memory_query = w.add_input(on_change=None)
+            w.add_button("Search", size="sm", variant="secondary", on_click=self.search_memory)
+        self.notes: list[dict] = []
+        self.journal_table = self._table([("Created (UTC)", 170), ("Kind", 100), ("Reference", 200),
+                                          ("Revision", 80)], 7, self.load_note)
+        self.journal_text = self._text(12)
+
+    def _page_data(self) -> None:
+        w = self.win
+        w.add_heading("Datasets and downloads", 2)
+        self.storage_label = w.add_label("", size="sm", color=native.MUTED)
+        self.data_table = self._table([("Event", 110), ("Detector", 70), ("Origin", 110), ("Source", 520),
+                                       ("SHA-256", 150)], 9, expand=True)
+        w.add_label("Downloads", size="lg", bold=True)
+        self.download_table = self._table([("Event", 110), ("State", 120), ("Progress", 150), ("URL", 600)], 6)
 
     def _page_settings(self) -> None:
         w = self.win
@@ -328,12 +333,16 @@ class Dashboard:
     # ---- connection and refresh ----------------------------------------------
     def _tick(self) -> None:
         self.ask(lambda: self.client.call("status"), self._status, key="status")
-        self.win.root.after(2000, self._tick)
+        if self.page == "Research" and self.online:
+            self._get("scheduler", self.fill_research)
+        elif self.page == "Data" and self.online:
+            self._get("data", self.fill_data)  # download progress moves between revisions
+        self._after["tick"] = self.win.root.after(2000, self._tick)
 
     def _set_online(self, online: bool, reason: str = "") -> None:
         if not online:
             self.badge.config(text="BACKEND OFFLINE", bg="#d9776b")
-            self.status_bar.set(f"{reason}. Shown data may be out of date. Start it with: "
+            self.status.set(f"{reason}. Shown data may be out of date. Start it with: "
                                 f"aether --home \"{self.client.home}\" serve")
             for b in self.controls.values():
                 b.config(state="disabled")
@@ -355,7 +364,7 @@ class Dashboard:
                 b.config(bg="#d9776b" if enabled else "#151e28")
         now = "; ".join(f"{t['kind']} {t['payload']}" for t in s["engine"]["current"])
         self.current.config(text=(f"Now: {now}"[:80] if now else f"{s['queued']} queued"))
-        self.status_bar.set(f"Connected to AETHER {s['version']} at {s['home']}")
+        self.status.set(f"Connected to AETHER {s['version']} at {s['home']}")
         if s["revision"] != self.revision:
             self.revision = s["revision"]
             self.refresh()
@@ -364,9 +373,13 @@ class Dashboard:
         self.frames[self.page].pack_forget()
         self.page = page
         self.frames[page].pack(side="top", fill="both", expand=True)
-        for name, b in self.nav.items():
-            b.config(bg="#233240" if name == page else "#151e28", fg="#ffffff" if name == page else "#5aa9c9")
+        for name in self.nav:
+            self._paint(name)
         self.refresh()
+
+    def _paint(self, name: str) -> None:
+        active = name == self.page
+        self.nav[name].config(bg="#233240" if active else native.PANEL, fg="#ffffff" if active else native.ACCENT)
 
     def _get(self, path: str, done) -> None:
         self.ask(lambda: self.client.call(path), done, key=path)
@@ -381,6 +394,12 @@ class Dashboard:
             self._get("timeline", lambda r: (setattr(self, "events", r), self.fill_timeline()))
         elif page == "Hypotheses":
             self._get("hypotheses", lambda r: (setattr(self, "hyp_rows", r), self.fill_hypotheses()))
+        elif page == "Research":
+            self._get("scheduler", self.fill_research)
+        elif page == "Journal":
+            self._get("journal", lambda r: (setattr(self, "notes", r), self.fill_journal()))
+        elif page == "Data":
+            self._get("data", self.fill_data)
         elif page == "Settings":
             self._get("config", lambda c: self._write(self.settings_text, "\n".join(
                 [f"API: {self.client.base}", ""] + [f"{k} = {v}" for k, v in c.items()])))
@@ -433,6 +452,55 @@ class Dashboard:
     def show_event(self, key: str) -> None:
         e = self.shown[int(key)]
         self._write(self.timeline_text, f"{e['at']}  {e['type']}  {e['ref']}\n{e['text']}")
+
+    def fill_research(self, s: dict) -> None:
+        res = s["resources"]
+        up = s["uptime_s"]
+        self._write(self.research_text, "\n".join([
+            f"Engine: {s['engine']['state']}     Autonomous planning: {'on' if s['autonomous'] else 'off'}",
+            f"Uptime: {fmt.NA if up is None else f'{up // 3600} h {up % 3600 // 60} min'}",
+            f"Current objective: {s['objective'] or 'none'}", f"Next: {s['next']}",
+            f"Last checkpoint: {fmt.val(s['last_checkpoint'])}",
+            f"Held back: {s['blocked'] or 'no'}", "",
+            f"Data stored: {res['data_mb']} MB of {res['max_data_mb']} MB allowed for downloads",
+            f"Free disk: {res['free_disk_mb']} MB     Load per CPU: {fmt.val(res['load_per_cpu'])}"]))
+        self.decision_table.fill([(d["id"], [d["at"][:19], d["kind"], d["reason"]]) for d in s["decisions"]])
+        self.session_table.fill([(x["id"], [x["id"], x["started_at"][:19], (x["ended_at"] or "running")[:19],
+                                            x["end_reason"] or "", (x["checkpoint"] or "")[:19]])
+                                 for x in s["sessions"]])
+        self.error_table.fill([(i, [e["created_at"][:19], e["level"], e["message"]])
+                               for i, e in enumerate(s["errors"])])
+
+    def fill_journal(self) -> None:
+        kind = self.j_kind.get()
+        self.journal_table.fill([(n["id"], [n["created_at"][:19], n["kind"], n["ref"], n["revision"]])
+                                 for n in self.notes if kind in ("all", n["kind"])])
+
+    def load_note(self, note_id: str) -> None:
+        self.ask(lambda: self.client.call(f"journal/{note_id}"), lambda n: self._write(self.journal_text, n["body"]))
+
+    def search_memory(self) -> None:
+        query = self.memory_query.get().strip()
+
+        def show(r: dict) -> None:
+            lines = [r["note"], ""]
+            if not r["available"]:
+                lines.append(f"Research memory is unavailable: {r['problem']}")
+            lines += [f"[{m['kind']} {m['ref']}] {m['text']}\n" for m in r["results"]] or ["No matches."]
+            self._write(self.journal_text, "\n".join(lines))
+
+        self.ask(lambda: self.client.call("memory", q=query), show)
+
+    def fill_data(self, d: dict) -> None:
+        res = d["resources"]
+        self.storage_label.config(text=f"{len(d['datasets'])} files; {res['data_mb']} MB used; "
+                                       f"{res['free_disk_mb']} MB free on disk")
+        self.data_table.fill([(i, [x["event"], x["detector"], "GWOSC" if x["verified_origin"] else "unverified",
+                                   x["source"], x["sha256"][:16]]) for i, x in enumerate(d["datasets"])])
+        self.download_table.fill([
+            (x["url"], [x["event"], x["state"],
+                        f"{100 * x['bytes'] / x['total']:.0f}%" if x["total"] else f"{x['bytes']} bytes", x["url"]])
+            for x in d["downloads"]])
 
     def load_experiment(self, eid: str) -> None:
         self.ask(lambda: self.client.call(f"experiments/{eid}"),
@@ -598,18 +666,19 @@ class Dashboard:
         try:
             self.win.run()
         finally:
+            self.closed = True
             self.pool.shutdown(wait=False, cancel_futures=True)
 
 
-def launch(home: Path, port: int, autostart: bool = True) -> int:
-    client = Client(home, port)
+def launch(home: Path, port: int, autostart: bool = True, **remote: object) -> int:
+    client = Client(home, port, **remote)
     if autostart:
         try:
             client.call("status")
         except Offline:
-            if (home / "data" / "aether.db").exists():  # detached: outlives the window
+            if Config.load(home).db_path.exists():  # detached: outlives the window
                 kw: dict = {"creationflags": 0x00000208} if sys.platform == "win32" else {"start_new_session": True}
-                with open(home / "data" / "api.log", "ab") as log:
+                with open(Config.load(home).data / "api.log", "ab") as log:
                     subprocess.Popen([sys.executable, "-m", "aether.cli.main", "--home", str(home), "serve",
                                       "--port", str(port)], stdin=subprocess.DEVNULL, stdout=log, stderr=log, **kw)
                 time.sleep(1.5)
