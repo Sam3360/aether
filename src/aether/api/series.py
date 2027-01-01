@@ -11,14 +11,15 @@ from ..theory import relativity
 
 def observation(cfg: Config, experiment: dict) -> dict:
     rows = {d["detector"]: d for d in experiment["datasets"]}
-    if not {"H1", "L1"} <= rows.keys() or not experiment["results"]:
-        raise signal.DataError("this experiment has no H1/L1 results to display")
+    names = (experiment["results"] or {}).get("detectors", ["H1", "L1"])
+    if not set(names) <= rows.keys() or "matched_filter" not in (experiment["results"] or {}):
+        raise signal.DataError("this experiment has no two-detector search results to display")
     c = anomaly.Coincidence(**experiment["results"]["matched_filter"])
     out: dict = {"experiment": experiment["id"], "detectors": {},
                  "note": "Recomputed for display from the stored data; the recorded results are unchanged."}
-    for det in ("H1", "L1"):
+    for number, det in enumerate(names):
         x = anomaly.Filtered(signal.load_strain(datasets.verified_path(rows[det]), cfg.max_samples))
-        ti = c.time_h if det == "H1" else c.time_l
+        ti = c.time_h if number == 0 else c.time_l
         model = anomaly.fitted_model(x, c, ti)
         wm = signal.whiten(np.fft.irfft(model * x.fs, x.n), x.fs, x.S, x.fmin, x.fmax)
         t = np.arange(x.n) / x.fs - c.merger_time

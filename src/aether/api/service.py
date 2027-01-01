@@ -6,12 +6,14 @@ import json
 import subprocess
 import sys
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 from .. import __version__
-from ..core import scheduler
+from ..core import resources, scheduler
 from ..core.config import Config
-from ..research import hypotheses, reports
+from ..integrations.memory import Memory
+from ..research import hypotheses, planner, reports
 from ..storage.db import Database
 from ..theory import relativity
 from . import series
@@ -30,7 +32,7 @@ def engine_state(cfg: Config, db: Database) -> dict:
     current = db.all("SELECT id,kind,payload FROM tasks WHERE state='RUNNING'") if running else []
     state = "stopped"
     if running:
-        flags = cfg.home / "data"
+        flags = cfg.data
         if (flags / "stop").exists():
             state = "stopping"
         elif (flags / "pause").exists():
@@ -38,6 +40,54 @@ def engine_state(cfg: Config, db: Database) -> dict:
         else:
             state = "running"
     return {"state": state, "current": current}
+
+
+def scheduler_view(cfg: Config, db: Database) -> dict:
+    session = db.one("SELECT * FROM sessions ORDER BY started_at DESC,rowid DESC LIMIT 1")
+    running = scheduler.is_running(cfg.home)
+    uptime = None
+    if running and session:
+        uptime = int((datetime.now(timezone.utc) - datetime.fromisoformat(session["started_at"])).total_seconds())
+    current = db.one("SELECT kind,payload FROM tasks WHERE state='RUNNING'") if running else None
+    decision = db.one("SELECT * FROM decisions WHERE kind=? AND payload=? ORDER BY id DESC", current["kind"],
+                      current["payload"]) if current else None
+    queued = db.one("SELECT kind,payload FROM tasks WHERE state='QUEUED' ORDER BY priority DESC,id")
+    proposed = planner.proposals(db)
+    upcoming = f"queued: {queued['kind']} {queued['payload']}" if queued else (
+        f"{proposed[0][0]}: {proposed[0][3]}" if proposed else "nothing useful to do; the engine sleeps")
+    return {
+        "engine": engine_state(cfg, db), "autonomous": cfg.autonomous, "uptime_s": uptime,
+        "objective": decision["reason"] if decision else (f"{current['kind']} {current['payload']}" if current else None),
+        "next": upcoming, "last_checkpoint": session["checkpoint"] if session else None,
+        "resources": resources.snapshot(cfg), "blocked": resources.blocked(cfg),
+        "sessions": db.all("SELECT * FROM sessions ORDER BY started_at DESC,rowid DESC LIMIT 50"),
+        "decisions": db.all("SELECT * FROM decisions ORDER BY id DESC LIMIT 100"),
+        "errors": db.all("SELECT created_at,level,message FROM logs WHERE level!='INFO' ORDER BY id DESC LIMIT 100"),
+    }
+
+
+def journal_list(db: Database) -> list[dict]:
+    return db.all("SELECT id,kind,ref,revision,created_at FROM notes ORDER BY id DESC LIMIT 500")
+
+
+def journal_entry(db: Database, note_id: str) -> dict:
+    row = db.one("SELECT * FROM notes WHERE id=?", note_id)
+    if not row:
+        raise NotFound(f"no journal entry {note_id}")
+    return row
+
+
+def data_view(cfg: Config, db: Database) -> dict:
+    return {"datasets": db.all("SELECT event,detector,source,verified_origin,sha256,bytes,retrieved_at FROM datasets "
+                               "ORDER BY event,detector"),
+            "downloads": db.all("SELECT * FROM downloads ORDER BY updated_at DESC LIMIT 100"),
+            "resources": resources.snapshot(cfg)}
+
+
+def memory_search(cfg: Config, query: str) -> dict:
+    memory = Memory(cfg.data / "memory.json", cfg.memobox)
+    return {"available": memory.available, "problem": memory.problem, "results": memory.search(query, 50),
+            "note": "Recall aid only. Remembered text is not evidence."}
 
 
 def status(cfg: Config, db: Database) -> dict:
@@ -75,6 +125,7 @@ def experiment(db: Database, eid: str) -> dict:
         gps = res["trigger_gps"]
         ref = db.one("SELECT name,gps,source FROM catalogue WHERE abs(gps-?)<1 ORDER BY abs(gps-?)", gps, gps)
         e["reference"] = {**ref, "offset_s": gps - ref["gps"]} if ref else None
+    e["diagnostics"] = [d["text"] for d in db.all("SELECT text FROM diagnostics WHERE ref=? ORDER BY id", eid)]
     return e
 
 
@@ -147,7 +198,7 @@ def models() -> list[dict]:
 
 def command(cfg: Config, db: Database, action: str) -> dict:
     """Engine lifecycle. Confirms only what has actually been observed."""
-    flags = cfg.home / "data"
+    flags = cfg.data
     running = scheduler.is_running(cfg.home)
     if action == "start":
         if running:
@@ -186,10 +237,10 @@ def submit(cfg: Config, db: Database, req: dict) -> dict:
     kind, rerun = req.get("kind"), bool(req.get("rerun"))
     if kind == "analyse":
         rows = {r["detector"]: r for r in db.all("SELECT * FROM datasets WHERE event=? ORDER BY rowid", req.get("event"))}
-        if not {"H1", "L1"} <= rows.keys():
-            raise Conflict("H1 and L1 datasets are both required for this event")
-        payload, prio = {"event": req["event"], "software": __version__,
-                         "data": [rows["H1"]["sha256"], rows["L1"]["sha256"]]}, 80
+        pair = [rows[k] for k in ("H1", "L1", "V1") if k in rows][:2]
+        if len(pair) < 2:
+            raise Conflict("datasets from two detectors are required for this event")
+        payload, prio = {"event": req["event"], "software": __version__, "data": [r["sha256"] for r in pair]}, 80
     elif kind == "validate":
         parent = experiment(db, str(req.get("experiment")))
         if parent["kind"] != "analysis" or parent["state"] != "CANDIDATE":

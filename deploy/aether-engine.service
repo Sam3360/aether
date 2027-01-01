@@ -1,0 +1,22 @@
+[Unit]
+Description=AETHER research engine
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=aether
+EnvironmentFile=-/etc/aether/aether.env
+ExecStart=/opt/aether/venv/bin/aether --home /var/lib/aether start
+Restart=on-failure
+RestartSec=30
+KillMode=mixed
+TimeoutStopSec=600
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/var/lib/aether
+Nice=10
+
+[Install]
+WantedBy=multi-user.target

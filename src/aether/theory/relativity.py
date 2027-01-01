@@ -89,18 +89,20 @@ def metric_functions(name: str, mass: float, param: float) -> tuple[Callable, Ca
 def photon_sphere(name: str, param: float, mass: float = 1.0) -> tuple[float, float]:
     """(radius, critical impact parameter): the minimum of r / sqrt(f) outside the horizon."""
     f, _ = metric_functions(name, mass, param)
-    grid = np.linspace(1.0 * mass, 10 * mass, 4000)
+    grid = np.linspace(1.0 * mass, 4 * mass, 3001)  # event horizons of these models lie below 4M
     inside = grid[f(grid) <= 0]
     if inside.size == 0:
         raise ValueError(f"{name} with parameter {param} has no horizon: outside validity range")
-    lo = brentq(f, inside[-1], 20 * mass)
-    res = minimize_scalar(lambda x: x / np.sqrt(f(x)), bounds=(lo * 1.0001, 20 * mass), method="bounded",
+    lo = brentq(f, inside[-1], inside[-1] + 0.01 * mass)
+    res = minimize_scalar(lambda x: x / np.sqrt(f(x)), bounds=(lo * 1.0001, 6 * mass), method="bounded",
                           options={"xatol": 1e-10})
     return float(res.x), float(res.fun)
 
 
 def light_deflection(name: str, b: float, param: float = 0.0, mass: float = 1.0, rtol: float = 1e-11) -> float:
     """Integrate the null geodesic u'' = -(F(u)u)' / 2 in u=1/r until it escapes."""
+    if name == "schwarzschild-de-sitter":
+        raise ValueError("deflection at infinity is undefined in a de Sitter spacetime")
     f, df = metric_functions(name, mass, param)
 
     def rhs(_, y):
@@ -131,15 +133,17 @@ def light_path(name: str, b: float, param: float = 0.0, mass: float = 1.0) -> di
         rr = 1 / max(u, 1e-12)
         return [du, -u * f(rr) + 0.5 * df(rr)]
 
+    far = (12 if name == "schwarzschild-de-sitter" else 40) * mass  # stay inside the static patch
+
     def escaped(_, y):
-        return y[0] - 1 / (40 * mass)
+        return y[0] - 1 / far
 
     def horizon(_, y):
         return f(1 / max(y[0], 1e-12))
 
     escaped.terminal, escaped.direction = True, -1
     horizon.terminal = True
-    u0 = 1 / (40 * mass)
+    u0 = 1 / far
     du0 = np.sqrt(1 / b**2 - u0**2 * f(1 / u0))
     sol = solve_ivp(rhs, (0, 12 * np.pi), [u0, du0], events=(escaped, horizon), rtol=1e-10, atol=1e-12,
                     max_step=0.02, method="DOP853")
@@ -239,9 +243,11 @@ def parameter_study(name: str, values: list[float]) -> list[dict]:
     rows = []
     for v in values:
         rp, bc = photon_sphere(name, v)
-        d = light_deflection(name, 20.0, v)
-        rows.append({"parameter": v, "photon_sphere_r": rp, "shadow_b": bc,
-                     "shadow_change_percent": 100 * (bc / (3 * 3**0.5) - 1), "deflection_b20": d,
-                     "solver_sensitivity": abs(d - light_deflection(name, 20.0, v, rtol=1e-8)),
-                     "isco_r": isco(name, v)})
+        row = {"parameter": v, "photon_sphere_r": rp, "shadow_b": bc,
+               "shadow_change_percent": 100 * (bc / (3 * 3**0.5) - 1), "isco_r": isco(name, v)}
+        if name != "schwarzschild-de-sitter":
+            d = light_deflection(name, 20.0, v)
+            row["deflection_b20"] = d
+            row["solver_sensitivity"] = abs(d - light_deflection(name, 20.0, v, rtol=1e-8))
+        rows.append(row)
     return rows

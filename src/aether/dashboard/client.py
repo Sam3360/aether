@@ -2,10 +2,13 @@
 from __future__ import annotations
 
 import json
+import ssl
 import urllib.error
 import urllib.request
 from pathlib import Path
 from urllib.parse import urlencode
+
+from ..core.config import Config
 
 
 class Offline(Exception):
@@ -17,14 +20,22 @@ class ApiError(Exception):
 
 
 class Client:
-    def __init__(self, home: Path, port: int = 8765, timeout: float = 30):
-        self.home, self.base, self.timeout = home, f"http://127.0.0.1:{port}/api/", timeout
-        # loopback requests must never go through a system proxy
-        self._open = urllib.request.build_opener(urllib.request.ProxyHandler({})).open
+    def __init__(self, home: Path, port: int = 8765, timeout: float = 30, url: str | None = None,
+                 token_file: Path | None = None, cafile: str | None = None):
+        if url and not (url.startswith("https://") or url.startswith("http://127.0.0.1")
+                        or url.startswith("http://localhost")):
+            raise ValueError("remote connections must use https://")
+        self.home, self.timeout = home, timeout
+        self.base = (url.rstrip("/") if url else f"http://127.0.0.1:{port}") + "/api/"
+        self.token_file = token_file or Config.load(home).data / "api.token"
+        handlers: list = [urllib.request.ProxyHandler({})] if "//127.0.0.1" in self.base or "//localhost" in self.base else []
+        if cafile:
+            handlers.append(urllib.request.HTTPSHandler(context=ssl.create_default_context(cafile=cafile)))
+        self._open = urllib.request.build_opener(*handlers).open
 
     def _token(self) -> str:
         try:
-            return (self.home / "data" / "api.token").read_text().strip()
+            return self.token_file.read_text().strip()
         except OSError as exc:
             raise Offline("no API token yet: start the API with 'aether serve'") from exc
 

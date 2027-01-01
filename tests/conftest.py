@@ -46,7 +46,7 @@ class Session:
 @pytest.fixture
 def engine(tmp_path):
     cfg = Config(home=tmp_path, literature=False, injections=4, noise_trials=2, retry_base_seconds=0.0,
-                 request_interval_seconds=0.0, max_retries=1)
+                 request_interval_seconds=0.0, max_retries=1, autonomous=False, isolate_tasks=False)
     db = Database(cfg.db_path)
     yield Engine(cfg, db, GWOSC(Session(), interval=0))
     db.close()

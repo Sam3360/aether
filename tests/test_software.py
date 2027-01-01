@@ -40,7 +40,8 @@ def test_truncated_download_leaves_no_file(tmp_path):
     client = GWOSC(Session(Response(content=b"abc", headers={"Content-Length": "10"})), interval=0)
     with pytest.raises(NetworkError):
         client.download("u", tmp_path / "f.hdf5", 100)
-    assert list(tmp_path.iterdir()) == []
+    # v0.2 keeps the partial bytes for resuming; what must never exist is the finished file
+    assert [p.name for p in tmp_path.iterdir()] == ["f.hdf5.part"]
 
 
 def test_network_failure_retries_then_fails_permanently(engine):
