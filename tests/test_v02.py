@@ -258,3 +258,21 @@ def test_systemd_units_are_hardened_and_contain_no_secrets():
         text = unit.read_text()
         assert "User=aether" in text and "NoNewPrivileges=true" in text and "Restart=on-failure" in text
         assert "TOKEN=" not in text
+
+
+def test_externally_killed_experiment_is_requeued(tmp_path, monkeypatch):
+    from aether.core.engine import Engine
+    cfg = Config.load(tmp_path)
+    db = Database(cfg.db_path)
+    db.enqueue("theory", {"model": "bardeen", "values": [0.2]}, 1)
+
+    class Killed:
+        returncode = -9
+
+        def poll(self):
+            return -9
+
+    monkeypatch.setattr(scheduler.subprocess, "Popen", lambda *a, **k: Killed())
+    scheduler.execute(Engine(cfg, db), db.claim(), lambda: None)
+    task = db.one("SELECT * FROM tasks")
+    assert task["state"] == "QUEUED" and "-9" in task["error"]

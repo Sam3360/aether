@@ -86,7 +86,8 @@ def execute(engine: Engine, task: dict, beat) -> None:
         engine.run_task(task)
         return
     started = now()
-    flags = {"creationflags": 0x00000200} if sys.platform == "win32" else {}  # own group: Ctrl+C stays with us
+    # own group: Ctrl+C or a group-wide SIGTERM reaches the engine, which lets the experiment finish
+    flags = {"creationflags": 0x00000200} if sys.platform == "win32" else {"start_new_session": True}
     child = subprocess.Popen([sys.executable, "-m", "aether.cli.main", "--home", str(cfg.home), "run-task",
                               str(task["id"])], stdin=subprocess.DEVNULL, **flags)
     deadline = time.monotonic() + cfg.max_task_seconds
@@ -105,7 +106,9 @@ def execute(engine: Engine, task: dict, beat) -> None:
         for x in orphans:
             db.finish_experiment(x["id"], "FAILED", "Execution interrupted", None, reason)
             engine.record(x["id"])
-        db.settle(task["id"], "FAILED", reason)
+        killed = child.returncode < 0 and "limit" not in reason  # interrupted from outside: worth retrying
+        again = killed and task["attempts"] <= cfg.max_retries
+        db.settle(task["id"], "QUEUED" if again else "FAILED", reason)
         db.log("ERROR", f"{task['kind']}: {reason}")
 
 

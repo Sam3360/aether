@@ -232,6 +232,9 @@ def main(argv: list[str] | None = None) -> int:
         elif a.cmd == "doctor":
             return doctor(engine)
         return 0
+    except BrokenPipeError:  # output piped into a command that exited early
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        return 0
     except Exception as exc:
         print(style(f"error: {type(exc).__name__}: {exc}", "ERROR", cfg.neonprint, sys.stderr), file=sys.stderr)
         hint = explain(exc, cfg.whyfail, cfg.whyfail_locals)
