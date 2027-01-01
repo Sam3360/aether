@@ -1,0 +1,15 @@
+# AETHER configuration. All keys are optional.
+archive_check_hours = 6.0
+new_events_per_scan = 2        # downloads queued per scan, to stay polite to GWOSC
+alpha = 0.02                   # time-slide false-alarm probability to become a CANDIDATE
+injections = 20
+noise_trials = 6
+seed = 20150914
+max_disk_mb = 2000
+max_samples = 16777216         # memory guard: largest strain file analysed
+idle_seconds = 30.0
+pause_seconds = 1.0            # pause between tasks (CPU duty-cycle limit)
+max_retries = 4
+retry_base_seconds = 60.0
+request_interval_seconds = 1.0
+literature = true
