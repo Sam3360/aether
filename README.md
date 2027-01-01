@@ -15,6 +15,11 @@ checks candidates, studies a few spherically symmetric space-time models and rec
 - **Windows has not been tested.** Built and run on Linux with Python 3.12. 3.10 is declared, not tested.
 - NASA ADS is not implemented.
 
+## Dashboard
+A VibeUI desktop workstation with a local API. Install with `pip install ".[dashboard,plotly]"`, then run
+`aether --home work dashboard`. See [docs/DASHBOARD.md](docs/DASHBOARD.md). New commands: `serve`, `dashboard`,
+`pause`, `resume`.
+
 ## Install (Windows PowerShell)
     py -m venv .venv
     .venv\Scripts\Activate.ps1

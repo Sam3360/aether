@@ -24,6 +24,13 @@ def parser() -> argparse.ArgumentParser:
     sub = p.add_subparsers(dest="cmd", required=True)
     for name in ("init", "status", "stop", "scan", "doctor"):
         sub.add_parser(name)
+    for name in ("pause", "resume"):
+        sub.add_parser(name)
+    sv = sub.add_parser("serve", help="local API for the dashboard")
+    sv.add_argument("--port", type=int, default=8765)
+    db_ = sub.add_parser("dashboard", help="open the desktop dashboard")
+    db_.add_argument("--port", type=int, default=8765)
+    db_.add_argument("--no-autostart", action="store_true", help="do not start the API server")
     sub.add_parser("start").add_argument("--once", action="store_true", help="exit when no task is ready")
     im = sub.add_parser("import", help="register local GWOSC HDF5 files")
     im.add_argument("folder", type=Path)
@@ -90,6 +97,16 @@ def main(argv: list[str] | None = None) -> int:
     if a.cmd != "init" and not cfg.db_path.exists():
         print(f"not initialised: run 'aether --home {home} init'", file=sys.stderr)
         return 2
+    if a.cmd == "serve":
+        from ..api.server import serve
+        return serve(cfg, a.port)
+    if a.cmd == "dashboard":
+        try:
+            from ..dashboard.app import launch
+        except ImportError as exc:
+            print(f"dashboard dependencies missing ({exc}); run: pip install \".[dashboard]\"", file=sys.stderr)
+            return 1
+        return launch(home, a.port, autostart=not a.no_autostart)
     db = Database(cfg.db_path)
     engine = Engine(cfg, db)
     try:
@@ -102,6 +119,12 @@ def main(argv: list[str] | None = None) -> int:
         elif a.cmd == "stop":
             (home / "data" / "stop").touch()
             print("stop requested; the engine exits after its current task")
+        elif a.cmd in ("pause", "resume"):
+            flag = home / "data" / "pause"
+            if not scheduler.is_running(home):
+                raise RuntimeError("the engine is not running")
+            flag.touch() if a.cmd == "pause" else flag.unlink(missing_ok=True)
+            print("pause requested; takes effect after the current task" if a.cmd == "pause" else "resumed")
         elif a.cmd == "scan":
             print(engine.scan())
         elif a.cmd == "import":
