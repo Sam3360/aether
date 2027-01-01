@@ -146,7 +146,7 @@ def overview(cfg: Config, db: Database) -> dict:
         "experiments_failed": count(exps, "state", "FAILED"),
         "hypotheses": len(hyps),
         "hypotheses_awaiting_test": count(hyps, "status", "PROPOSED", "UNDER_TEST"),
-        "hypotheses_rejected": count(hyps, "status", "REJECTED", "NOT_SUPPORTED"),
+        "hypotheses_rejected": count(hyps, "status", "REJECTED", "NOT_SUPPORTED", "CONTRADICTED"),
         "hypotheses_inconclusive": count(hyps, "status", "INCONCLUSIVE"),
         "hypotheses_review": count(hyps, "status", "REQUIRES_REVIEW"),
         "candidates": [e for e in exps if e["kind"] == "analysis"

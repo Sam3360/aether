@@ -167,7 +167,7 @@ class Dashboard:
         self.metrics = {}
         names = (("experiments_completed", "Completed"), ("experiments_running", "Running"),
                  ("experiments_failed", "Failed"), ("hypotheses", "Hypotheses"),
-                 ("hypotheses_awaiting_test", "Awaiting test"), ("hypotheses_rejected", "Not supported / rejected"),
+                 ("hypotheses_awaiting_test", "Awaiting test"), ("hypotheses_rejected", "Contradicted / rejected"),
                  ("hypotheses_inconclusive", "Inconclusive"), ("hypotheses_review", "Need review"))
         with w.grid(columns=4):
             for key, title in names:
@@ -251,7 +251,7 @@ class Dashboard:
         w.add_heading("Hypotheses", 2)
         with w.row(align="center"):
             w.add_label("Status")
-            self.h_status = w.add_dropdown(["all", "PROPOSED", "UNDER_TEST", "NOT_SUPPORTED", "REJECTED",
+            self.h_status = w.add_dropdown(["all", "PROPOSED", "UNDER_TEST", "SUPPORTED", "CONTRADICTED", "NOT_SUPPORTED", "REJECTED",
                                             "INCONCLUSIVE", "REQUIRES_REVIEW"], default="all",
                                            on_change=lambda _: self.fill_hypotheses())
             w.add_label("Area")

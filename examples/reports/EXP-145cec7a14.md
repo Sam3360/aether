@@ -1,4 +1,4 @@
-# Experiment EXP-adee7701ed
+# Experiment EXP-145cec7a14
 
 **State:** SUCCESS  
 **Conclusion:** Known behaviour reproduced
@@ -6,8 +6,8 @@
 ## Experiment information
 
 - Programme: theory
-- Started: 2026-12-31T13:15:24+00:00
-- Finished: 2026-12-31T13:15:30+00:00
+- Started: 2027-01-01T11:17:28+00:00
+- Finished: 2027-01-01T11:17:32+00:00
 
 ## Methodology
 
@@ -21,9 +21,10 @@ Configuration:
   "f(r)": "-2*M*r**2/(p**2 + r**2)**(3/2) + 1",
   "parameter": "core g",
   "values": [
-    0.2,
-    0.4,
-    0.7
+    0.1,
+    0.3,
+    0.5,
+    0.75
   ],
   "mass": 1,
   "assumptions": "phenomenological regular black hole; needs a non-standard matter source",
@@ -39,7 +40,7 @@ Environment:
 
 ```json
 {
-  "aether": "0.1.0",
+  "aether": "0.2.0",
   "python": "3.12.3",
   "os": "Linux-6.18.44-fc-v5796-x86_64-with-glibc2.39",
   "packages": {
@@ -77,28 +78,40 @@ Assumptions and limitations: Static, spherically symmetric test-field calculatio
   ],
   "study": [
     {
-      "parameter": 0.2,
-      "photon_sphere_r": 2.9661714646531214,
-      "shadow_b": 5.1610775772208735,
-      "shadow_change_percent": -0.6750157160995696,
-      "deflection_b20": 0.23607383816194893,
-      "solver_sensitivity": 8.975624687934669e-10
+      "parameter": 0.1,
+      "photon_sphere_r": 2.9916363652757614,
+      "shadow_b": 5.187465547425237,
+      "shadow_change_percent": -0.167178992737671,
+      "isco_r": 5.984122714826087,
+      "deflection_b20": 0.23612045339072996,
+      "solver_sensitivity": 3.43447936757002e-10
     },
     {
-      "parameter": 0.4,
-      "photon_sphere_r": 2.857978026103732,
-      "shadow_b": 5.050075107598604,
-      "shadow_change_percent": -2.811259240003916,
-      "deflection_b20": 0.23588753788150285,
-      "solver_sensitivity": 6.211795522403918e-10
+      "parameter": 0.3,
+      "photon_sphere_r": 2.922398879423355,
+      "shadow_b": 5.115942908552649,
+      "shadow_change_percent": -1.5436328196123839,
+      "isco_r": 5.85376441371818,
+      "deflection_b20": 0.23599618182288307,
+      "solver_sensitivity": 7.44198480617797e-10
     },
     {
-      "parameter": 0.7,
-      "photon_sphere_r": 2.474953542335766,
-      "shadow_b": 4.6771938513681475,
-      "shadow_change_percent": -9.987362362017926,
-      "deflection_b20": 0.23537653360480038,
-      "solver_sensitivity": 4.4535619636576484e-10
+      "parameter": 0.5,
+      "photon_sphere_r": 2.7687119946751166,
+      "shadow_b": 4.960036554204932,
+      "shadow_change_percent": -4.54405200797996,
+      "isco_r": 5.572224824120202,
+      "deflection_b20": 0.23574798109609096,
+      "solver_sensitivity": 5.599116725818476e-10
+    },
+    {
+      "parameter": 0.75,
+      "photon_sphere_r": 2.357451574782289,
+      "shadow_b": 4.5721239318000935,
+      "shadow_change_percent": -12.009433906896195,
+      "isco_r": 4.897727641530603,
+      "deflection_b20": 0.23526452640499995,
+      "solver_sensitivity": 4.6157788702316793e-10
     }
   ]
 }

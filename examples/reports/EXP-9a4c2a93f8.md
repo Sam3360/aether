@@ -1,4 +1,4 @@
-# Experiment EXP-cb1d819257
+# Experiment EXP-9a4c2a93f8
 
 **State:** CANDIDATE  
 **Conclusion:** Interesting but unvalidated observation
@@ -6,10 +6,10 @@
 ## Experiment information
 
 - Programme: analysis
-- Started: 2026-12-31T13:11:20+00:00
-- Finished: 2026-12-31T13:11:23+00:00
-- Dataset DS-7e9445658a GW170104 H1: `b5feaf4bfe8e_H-H1_LOSC_4_V1-1167559920-32.hdf5`, SHA-256 `b5feaf4bfe8efd3452e299866d53aa58225da0580e2b7ef282a7de1e33854255`, source: github.com/gwosc-tutorial/LOSC_Event_tutorial @557a873 (third-party mirror of GWOSC files) (NOT verified against GWOSC), retrieved 2026-12-31T13:11:01+00:00
-- Dataset DS-d22357ca62 GW170104 L1: `d95a2a301599_L-L1_LOSC_4_V1-1167559920-32.hdf5`, SHA-256 `d95a2a3015992ebd0a910d8506c77c54ef4faae480690e46b70f497d17a38aef`, source: github.com/gwosc-tutorial/LOSC_Event_tutorial @557a873 (third-party mirror of GWOSC files) (NOT verified against GWOSC), retrieved 2026-12-31T13:11:01+00:00
+- Started: 2027-01-01T11:12:33+00:00
+- Finished: 2027-01-01T11:12:37+00:00
+- Dataset DS-120a2e3e5d GW170104 H1: `b5feaf4bfe8e_H-H1_LOSC_4_V1-1167559920-32.hdf5`, SHA-256 `b5feaf4bfe8efd3452e299866d53aa58225da0580e2b7ef282a7de1e33854255`, source: github.com/gwosc-tutorial/LOSC_Event_tutorial @557a873 (third-party mirror of GWOSC files) (NOT verified against GWOSC), retrieved 2027-01-01T11:12:10+00:00
+- Dataset DS-38a626c07b GW170104 L1: `d95a2a301599_L-L1_LOSC_4_V1-1167559920-32.hdf5`, SHA-256 `d95a2a3015992ebd0a910d8506c77c54ef4faae480690e46b70f497d17a38aef`, source: github.com/gwosc-tutorial/LOSC_Event_tutorial @557a873 (third-party mirror of GWOSC files) (NOT verified against GWOSC), retrieved 2027-01-01T11:12:10+00:00
 
 ## Methodology
 
@@ -40,7 +40,7 @@ Environment:
 
 ```json
 {
-  "aether": "0.1.0",
+  "aether": "0.2.0",
   "python": "3.12.3",
   "os": "Linux-6.18.44-fc-v5796-x86_64-with-glibc2.39",
   "packages": {
@@ -73,7 +73,8 @@ Assumptions and limitations: Non-spinning IMRPhenomA-style bank, 14-100 Msun; H1
     "background_seconds": 5736.0,
     "false_alarm_probability": 0.004166666666666667,
     "merger_time": 16.595458984375,
-    "background_max": 7.2701569423922745
+    "background_max": 7.2701569423922745,
+    "detectors": "H1,L1"
   },
   "excess_power": {
     "statistic": 41.043339957996174,
@@ -116,11 +117,27 @@ Assumptions and limitations: Non-spinning IMRPhenomA-style bank, 14-100 Msun; H1
       "ks_pvalue_approx": 0.1561532794902405,
       "rms_variation": 0.011549616557224099
     }
+  },
+  "detectors": [
+    "H1",
+    "L1"
+  ],
+  "reproduction": {
+    "event": "GW170104",
+    "published_snr": 13.0,
+    "measured_snr": 12.131602095060083,
+    "published_gps": 1167559936.6,
+    "time_offset_s": -0.004540920257568359,
+    "snr_difference_percent": -6.679983884153207,
+    "differences": [],
+    "reproduced": true,
+    "reference": "GWOSC API v2 event-versions, release GWTC-1-confident (CC BY 4.0), transcribed 2027-01-01",
+    "caveat": "published SNRs use spinning templates and longer data; this is a screening comparison"
   }
 }
 ```
 
-![EXP-cb1d819257](EXP-cb1d819257.png)
+![EXP-9a4c2a93f8](EXP-9a4c2a93f8.png)
 
 ## Validation
 

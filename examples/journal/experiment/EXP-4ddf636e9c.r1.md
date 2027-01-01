@@ -1,25 +1,53 @@
-# Experiment EXP-3b515a35b6
+# Notebook EXP-4ddf636e9c: CANDIDATE
 
-**State:** VALIDATED_CANDIDATE  
-**Conclusion:** Known behaviour reproduced
+## What was investigated
+Independent checks of candidate EXP-6dfd3a8aeb.
+
+## Hypotheses tested
+None linked.
+
+## What was observed
+Nothing recorded.
+
+## What was learned
+Nothing recorded.
+
+## What was surprising
+Nothing recorded.
+
+## What did not work
+- validation check failed: unmodelled excess power agrees
+
+## What remains uncertain
+- candidate is not validated
+
+## Next
+Nothing recorded.
+
+## Full record
+
+# Experiment EXP-4ddf636e9c
+
+**State:** CANDIDATE  
+**Conclusion:** Interesting but unvalidated observation
 
 ## Experiment information
 
 - Programme: validation
-- Started: 2026-12-31T13:14:24+00:00
-- Finished: 2026-12-31T13:15:20+00:00
-- Dataset DS-7e9445658a GW170104 H1: `b5feaf4bfe8e_H-H1_LOSC_4_V1-1167559920-32.hdf5`, SHA-256 `b5feaf4bfe8efd3452e299866d53aa58225da0580e2b7ef282a7de1e33854255`, source: github.com/gwosc-tutorial/LOSC_Event_tutorial @557a873 (third-party mirror of GWOSC files) (NOT verified against GWOSC), retrieved 2026-12-31T13:11:01+00:00
-- Dataset DS-d22357ca62 GW170104 L1: `d95a2a301599_L-L1_LOSC_4_V1-1167559920-32.hdf5`, SHA-256 `d95a2a3015992ebd0a910d8506c77c54ef4faae480690e46b70f497d17a38aef`, source: github.com/gwosc-tutorial/LOSC_Event_tutorial @557a873 (third-party mirror of GWOSC files) (NOT verified against GWOSC), retrieved 2026-12-31T13:11:01+00:00
+- Started: 2027-01-01T11:13:51+00:00
+- Finished: 2027-01-01T11:14:48+00:00
+- Dataset DS-2f204236bf GW151012 L1: `bcb93eb4c4e4_L-L1_LOSC_4_V2-1128678884-32.hdf5`, SHA-256 `bcb93eb4c4e4313621f89427e02a4de12e3fa776d22b69b8c6bfedeba2aa742e`, source: github.com/gwosc-tutorial/LOSC_Event_tutorial @557a873 (third-party mirror of GWOSC files) (NOT verified against GWOSC), retrieved 2027-01-01T11:12:10+00:00
+- Dataset DS-b6f5919792 GW151012 H1: `b93d6352ec73_H-H1_LOSC_4_V2-1128678884-32.hdf5`, SHA-256 `b93d6352ec7372eea8bce801398d72c7b6d71a6dd3dc1aba1d5e41dab671fdd7`, source: github.com/gwosc-tutorial/LOSC_Event_tutorial @557a873 (third-party mirror of GWOSC files) (NOT verified against GWOSC), retrieved 2027-01-01T11:12:10+00:00
 
 ## Methodology
 
-Independent checks of candidate EXP-cb1d819257.
+Independent checks of candidate EXP-6dfd3a8aeb.
 
 Configuration:
 
 ```json
 {
-  "parent": "EXP-cb1d819257",
+  "parent": "EXP-6dfd3a8aeb",
   "alpha": 0.02,
   "injections": 20,
   "noise_trials": 6,
@@ -31,7 +59,7 @@ Environment:
 
 ```json
 {
-  "aether": "0.1.0",
+  "aether": "0.2.0",
   "python": "3.12.3",
   "os": "Linux-6.18.44-fc-v5796-x86_64-with-glibc2.39",
   "packages": {
@@ -49,11 +77,11 @@ Assumptions and limitations: All checks reuse the same two detectors and whiteni
 
 ```json
 {
-  "parent": "EXP-cb1d819257",
+  "parent": "EXP-6dfd3a8aeb",
   "checks": {
     "data quality flags": true,
     "no hardware injection": true,
-    "unmodelled excess power agrees": true,
+    "unmodelled excess power agrees": false,
     "robust to PSD segment length": true,
     "injection recovery at the candidate's strength (>= 50%)": true,
     "simulated-noise false alarms (at most 1)": true,
@@ -69,33 +97,34 @@ Assumptions and limitations: All checks reuse the same two detectors and whiteni
       "L1": false
     },
     "unmodelled excess power agrees": {
-      "statistic": 41.043339957996174,
-      "time": 16.5625,
+      "statistic": 12.541116412302296,
+      "time": 16.40625,
       "slides": 254,
-      "louder_slides": 0,
-      "false_alarm_probability": 0.00392156862745098
+      "louder_slides": 174,
+      "false_alarm_probability": 0.6862745098039216
     },
     "robust to PSD segment length": {
-      "statistic": 11.413872086494397,
-      "time_h": 16.595458984375,
-      "time_l": 16.598388671875,
-      "snr_h": 7.578422022257683,
-      "snr_l": 9.482760040996098,
-      "chisq_h": 0.9517930869685622,
-      "chisq_l": 1.136750992541742,
-      "m1": 37.422328714795235,
-      "m2": 22.45339722887714,
+      "statistic": 8.940364650706107,
+      "time_h": 16.443603515625,
+      "time_l": 16.4443359375,
+      "snr_h": 6.114090810209571,
+      "snr_l": 6.522883844750433,
+      "chisq_h": 0.6815414980285673,
+      "chisq_l": 0.7535243638318674,
+      "m1": 26.58467388652256,
+      "m2": 15.950804331913535,
       "slides": 239,
       "louder_slides": 0,
       "background_seconds": 5736.0,
       "false_alarm_probability": 0.004166666666666667,
-      "merger_time": 16.595458984375,
-      "background_max": 6.194925176583835
+      "merger_time": 16.443603515625,
+      "background_max": 6.344377164105249,
+      "detectors": "H1,L1"
     },
     "injection recovery at the candidate's strength (>= 50%)": {
       "simulated_signals": true,
-      "injected_network_snr": 12.131602095060083,
-      "threshold": 7.2701569423922745,
+      "injected_network_snr": 9.470768698790014,
+      "threshold": 7.10295928739861,
       "found": 20,
       "n": 20,
       "efficiency": 1.0,
@@ -103,121 +132,121 @@ Assumptions and limitations: All checks reuse the same two detectors and whiteni
         {
           "time": 10.183430612171536,
           "total_mass": 65.0338665166905,
-          "recovered_statistic": 10.275527474577393,
+          "recovered_statistic": 8.611691354031773,
           "found": true
         },
         {
           "time": 22.009072645047638,
           "total_mass": 33.402108882895455,
-          "recovered_statistic": 10.302976467265191,
+          "recovered_statistic": 10.373434950226484,
           "found": true
         },
         {
           "time": 7.330604884542813,
           "total_mass": 49.69928722991105,
-          "recovered_statistic": 12.852899787071506,
+          "recovered_statistic": 9.575171676174286,
           "found": true
         },
         {
           "time": 10.38371875820986,
           "total_mass": 62.19005018182956,
-          "recovered_statistic": 10.764585060259472,
+          "recovered_statistic": 8.99182239153219,
           "found": true
         },
         {
           "time": 19.931917450452257,
           "total_mass": 45.82211052818856,
-          "recovered_statistic": 11.30325111315389,
+          "recovered_statistic": 8.917304438600482,
           "found": true
         },
         {
           "time": 26.003502004919397,
           "total_mass": 79.26244329353452,
-          "recovered_statistic": 13.630477133830748,
+          "recovered_statistic": 9.296539823927997,
           "found": true
         },
         {
           "time": 7.854848580125541,
           "total_mass": 61.12833226969416,
-          "recovered_statistic": 13.126213103825135,
+          "recovered_statistic": 8.889232565476114,
           "found": true
         },
         {
           "time": 13.44400506939369,
           "total_mass": 43.27100627873982,
-          "recovered_statistic": 11.185544693923749,
+          "recovered_statistic": 8.960587200368128,
           "found": true
         },
         {
           "time": 11.569897694449612,
           "total_mass": 32.832333836040064,
-          "recovered_statistic": 10.658160702917487,
+          "recovered_statistic": 10.092404017400439,
           "found": true
         },
         {
           "time": 20.570791994534744,
           "total_mass": 84.20667751500599,
-          "recovered_statistic": 12.182974049501158,
+          "recovered_statistic": 7.700327615630581,
           "found": true
         },
         {
           "time": 22.629891077078565,
           "total_mass": 41.35487766708793,
-          "recovered_statistic": 10.481553426623725,
+          "recovered_statistic": 7.6985611052117635,
           "found": true
         },
         {
           "time": 23.5698350799325,
           "total_mass": 62.836979896962745,
-          "recovered_statistic": 9.867845891110141,
+          "recovered_statistic": 9.917267256185108,
           "found": true
         },
         {
           "time": 22.43152289264185,
           "total_mass": 47.83119907883633,
-          "recovered_statistic": 10.733005211389543,
+          "recovered_statistic": 9.023134751334837,
           "found": true
         },
         {
           "time": 12.769493197939003,
           "total_mass": 62.06778031446282,
-          "recovered_statistic": 9.436975248174337,
+          "recovered_statistic": 7.951103442442581,
           "found": true
         },
         {
           "time": 9.329474917581845,
           "total_mass": 45.423656056015254,
-          "recovered_statistic": 11.502512918926362,
+          "recovered_statistic": 10.380595255927087,
           "found": true
         },
         {
           "time": 18.854248592582117,
           "total_mass": 47.986415122379455,
-          "recovered_statistic": 11.03077581292804,
+          "recovered_statistic": 9.055480792400749,
           "found": true
         },
         {
           "time": 25.307046771583234,
           "total_mass": 65.31872376513874,
-          "recovered_statistic": 12.85224654131245,
+          "recovered_statistic": 8.648399464755416,
           "found": true
         },
         {
           "time": 26.87160864456313,
           "total_mass": 45.21755393124877,
-          "recovered_statistic": 11.389180412700656,
+          "recovered_statistic": 9.566735719729973,
           "found": true
         },
         {
           "time": 22.92024092352161,
           "total_mass": 50.58201055026157,
-          "recovered_statistic": 11.526950279577694,
+          "recovered_statistic": 9.774352830032813,
           "found": true
         },
         {
           "time": 14.158015164856822,
           "total_mass": 58.276544716854445,
-          "recovered_statistic": 9.59994621669417,
+          "recovered_statistic": 8.162296154679394,
           "found": true
         }
       ]
@@ -227,12 +256,12 @@ Assumptions and limitations: All checks reuse the same two detectors and whiteni
       "trials": 6,
       "false_alarms": 0,
       "statistics": [
-        6.456391634232956,
-        6.036760037094533,
-        6.427514783007078,
-        6.333186187890581,
-        6.1921074160035126,
-        6.2241942594324495
+        6.311181122305664,
+        6.134139114835992,
+        6.502211602290503,
+        6.7591241104953115,
+        6.330296146804487,
+        6.176045668800528
       ]
     },
     "Benjamini-Hochberg across analysed segments (q=0.05)": {
@@ -241,11 +270,11 @@ Assumptions and limitations: All checks reuse the same two detectors and whiteni
     }
   },
   "known_event": {
-    "name": "GW170104",
-    "gps": 1167559936.6,
-    "source": "BBH_events_v3.json from the LOSC Event Tutorial (github.com/gwosc-tutorial/LOSC_Event_tutorial)"
+    "name": "GW151012",
+    "gps": 1128678900.4,
+    "source": "GWOSC API v2 event-versions, release GWTC-1-confident (CC BY 4.0), transcribed 2027-01-01"
   },
-  "reference_search": "matches GW170104"
+  "reference_search": "matches GW151012"
 }
 ```
 
@@ -253,7 +282,7 @@ Assumptions and limitations: All checks reuse the same two detectors and whiteni
 
 - PASS: data quality flags
 - PASS: no hardware injection
-- PASS: unmodelled excess power agrees
+- FAIL: unmodelled excess power agrees
 - PASS: robust to PSD segment length
 - PASS: injection recovery at the candidate's strength (>= 50%)
 - PASS: simulated-noise false alarms (at most 1)
@@ -262,3 +291,4 @@ Assumptions and limitations: All checks reuse the same two detectors and whiteni
 ## Remaining uncertainties
 
 All checks reuse the same two detectors and whitening. Excess power is template-free but not an independent observation. Noise controls are simulated Gaussian noise and do not contain glitches.
+
