@@ -38,6 +38,9 @@ REGISTRY: dict[str, Model] = {m.name: m for m in (
     Model("bardeen", 1 - 2 * M * r**2 / (r**2 + p**2) ** sp.Rational(3, 2), "core g",
           "phenomenological regular black hole; needs a non-standard matter source", "G_ab = 8 pi T_ab",
           "g <= 4M/(3 sqrt 3) for a horizon", "Bardeen 1968", "not derived from established field equations"),
+    Model("schwarzschild-de-sitter", 1 - 2 * M / r - p * r**2 / 3, "Lambda", "vacuum with cosmological constant",
+          "R_ab = Lambda g_ab", "0 <= 9 Lambda M^2 < 1, between the two horizons", "Kottler 1918",
+          "static patch only; not asymptotically flat, so deflection at infinity is undefined"),
 )}
 
 
@@ -167,6 +170,31 @@ def perihelion_advance(a: float, e: float, mass: float = 1.0) -> float:
     return float(hits[0] - 2 * np.pi)
 
 
+def isco(name: str, param: float, mass: float = 1.0) -> float:
+    """Innermost stable circular orbit: minimum of L^2(r) = r^3 f' / (2f - r f')."""
+    f, df = metric_functions(name, mass, param)
+    rs, _ = photon_sphere(name, param, mass)
+
+    def L2(x: float) -> float:
+        d = 2 * f(x) - x * df(x)
+        return float(x**3 * df(x) / d) if d > 0 else float("inf")
+
+    res = minimize_scalar(L2, bounds=(rs * 1.05, 12 * mass), method="bounded", options={"xatol": 1e-10})
+    if not res.success or res.x > 11.9 * mass:
+        raise ArithmeticError("no innermost stable circular orbit found in range")
+    return float(res.x)
+
+
+def convergence_study(name: str, param: float, b: float = 20.0) -> dict:
+    """Numerical stability: deflection against solver tolerance, reference rtol 1e-13."""
+    ref = light_deflection(name, b, param, rtol=1e-13)
+    rows = [{"rtol": t, "error": abs(light_deflection(name, b, param, rtol=t) - ref)}
+            for t in (1e-5, 1e-7, 1e-9, 1e-11)]
+    errs = [x["error"] for x in rows]
+    return {"b": b, "parameter": param, "reference_deflection": ref, "rows": rows,
+            "converges": errs[-1] < 1e-8 and errs[-1] <= errs[0]}
+
+
 def validate_model(name: str) -> list[dict]:
     """Checks against independent closed-form results."""
     checks = []
@@ -191,6 +219,12 @@ def validate_model(name: str) -> list[dict]:
         add("Ricci scalar vanishes (traceless source)", float(c["ricci_scalar"].subs(at).evalf(30)), 0, 1e-12)
         Q = 0.5
         add("photon sphere closed form", photon_sphere(name, Q)[0], (3 + (9 - 8 * Q**2) ** 0.5) / 2, 1e-6)
+    elif name == "schwarzschild-de-sitter":
+        lam = sp.Rational(1, 100)
+        add("Ricci scalar = 4 Lambda", float(c["ricci_scalar"].subs({**at, p: lam}).evalf(30)), 0.04, 1e-12)
+        add("photon sphere stays at 3M", photon_sphere(name, 0.01)[0], 3, 1e-6)
+        add("shadow b = 3 sqrt3 M / sqrt(1 - 9 Lambda M^2)", photon_sphere(name, 0.01)[1],
+            3 * 3**0.5 / (1 - 0.09) ** 0.5, 1e-6)
     else:
         limit = float(c["kretschmann"].subs({M: 1, p: 0, r: 7, th: 1}).evalf(30))
         add("reduces to Schwarzschild at g = 0", limit, 48 / 7**6, 1e-12)
@@ -208,5 +242,6 @@ def parameter_study(name: str, values: list[float]) -> list[dict]:
         d = light_deflection(name, 20.0, v)
         rows.append({"parameter": v, "photon_sphere_r": rp, "shadow_b": bc,
                      "shadow_change_percent": 100 * (bc / (3 * 3**0.5) - 1), "deflection_b20": d,
-                     "solver_sensitivity": abs(d - light_deflection(name, 20.0, v, rtol=1e-8))})
+                     "solver_sensitivity": abs(d - light_deflection(name, 20.0, v, rtol=1e-8)),
+                     "isco_r": isco(name, v)})
     return rows

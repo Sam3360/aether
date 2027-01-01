@@ -18,6 +18,11 @@ from .signal import Strain, psd_on_grid, spectrogram, whiten
 from .waveforms import imr_waveform
 
 LAG_S = 0.015  # light travel time H1-L1 (10 ms) plus timing error
+_LAGS = {frozenset(("H1", "L1")): LAG_S, frozenset(("H1", "V1")): 0.033, frozenset(("L1", "V1")): 0.032}
+
+
+def lag_for(a: "Filtered", b: "Filtered") -> float:
+    return _LAGS.get(frozenset((a.s.detector, b.s.detector)), LAG_S)
 
 
 def template_bank(mtot: tuple[float, float] = (14, 100), n: int = 24, qs: tuple[float, ...] = (1.0, 0.6, 0.35)) -> list[tuple[float, float]]:
@@ -95,6 +100,7 @@ class Coincidence:
     false_alarm_probability: float
     merger_time: float = 0.0  # seconds from segment start, template delay removed
     background_max: float = 0.0
+    detectors: str = "H1,L1"  # order of the _h/_l fields
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -124,7 +130,7 @@ def _background(pairs: list[tuple[np.ndarray, np.ndarray]], fs: float, lag: int,
 
 
 def matched_filter_search(h: Filtered, l: Filtered, bank: list[tuple[float, float]], step_s: float = 0.1) -> Coincidence:
-    lag = int(LAG_S * h.fs)
+    lag = int(lag_for(h, l) * h.fs)
     pairs, peaks = [], []
     for m1, m2 in bank:
         th, tl = h.template(m1, m2), l.template(m1, m2)
@@ -160,6 +166,7 @@ def matched_filter_search(h: Filtered, l: Filtered, bank: list[tuple[float, floa
         m1=m1, m2=m2, slides=len(bg), louder_slides=louder, background_seconds=len(bg) * len(a) / h.fs,
         false_alarm_probability=(1 + louder) / (1 + len(bg)),
         merger_time=(i + off) / h.fs + h.merger_offset(th), background_max=float(bg.max()),
+        detectors=f"{h.s.detector},{l.s.detector}",
     )
 
 
@@ -176,7 +183,7 @@ def excess_power_search(h: Filtered, l: Filtered, step_s: float = 0.1) -> dict:
     t, a = excess_power_track(h)
     _, b = excess_power_track(l)
     dt = t[1] - t[0]
-    lag = 1
+    lag = max(1, round(lag_for(h, l) / dt))
     comb = np.minimum(a, _windowed_max(b, lag))  # both detectors must be loud
     i = int(np.argmax(comb))
     shifts = np.arange(max(1, int(step_s / dt)), len(a) - int(step_s / dt), max(1, int(step_s / dt)))
@@ -209,7 +216,7 @@ def residual_coherence(h: Filtered, l: Filtered, c: Coincidence, window_s: float
         data = np.fft.irfft(det.d * det.fs - model * det.fs, det.n)
         res.append(whiten(data, det.fs, det.S, det.fmin, 400))
     a, b = res
-    w, lag = int(window_s * h.fs), int(LAG_S * h.fs)
+    w, lag = int(window_s * h.fs), int(lag_for(h, l) * h.fs)
 
     def corr(start: int) -> float:
         x = a[start: start + w]

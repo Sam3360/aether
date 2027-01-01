@@ -1,2 +1,15 @@
-{"source": "BBH_events_v3.json from the LOSC Event Tutorial (github.com/gwosc-tutorial/LOSC_Event_tutorial)",
- "events": {"GW150914": 1126259462.44, "GW151012": 1128678900.44, "GW151226": 1135136350.65, "GW170104": 1167559936.6}}
+{"source": "GWOSC API v2 event-versions, release GWTC-1-confident (CC BY 4.0), transcribed 2027-01-01",
+ "url": "https://gwosc.org/api/v2/event-versions?release=GWTC-1-confident&lastver=true&include-default-parameters=true",
+ "events": {
+  "GW150914": {"gps": 1126259462.4, "network_matched_filter_snr": 25.2, "mass_1_source": 35.6, "mass_2_source": 30.6, "redshift": 0.09},
+  "GW151012": {"gps": 1128678900.4, "network_matched_filter_snr": 10.0, "mass_1_source": 23.2, "mass_2_source": 13.6, "redshift": 0.21},
+  "GW151226": {"gps": 1135136350.6, "network_matched_filter_snr": 13.1, "mass_1_source": 13.7, "mass_2_source": 7.7, "redshift": 0.09},
+  "GW170104": {"gps": 1167559936.6, "network_matched_filter_snr": 13.0, "mass_1_source": 30.8, "mass_2_source": 20.0, "redshift": 0.2},
+  "GW170608": {"gps": 1180922494.5, "network_matched_filter_snr": 15.4, "mass_1_source": 11.0, "mass_2_source": 7.6, "redshift": 0.07},
+  "GW170729": {"gps": 1185389807.3, "network_matched_filter_snr": 10.8, "mass_1_source": 50.2, "mass_2_source": 34.0, "redshift": 0.49},
+  "GW170809": {"gps": 1186302519.8, "network_matched_filter_snr": 12.4, "mass_1_source": 35.0, "mass_2_source": 23.8, "redshift": 0.2},
+  "GW170814": {"gps": 1186741861.5, "network_matched_filter_snr": 17.2, "mass_1_source": 30.6, "mass_2_source": 25.2, "redshift": 0.12},
+  "GW170817": {"gps": 1187008882.4, "network_matched_filter_snr": 33.0, "mass_1_source": 1.46, "mass_2_source": 1.27, "redshift": 0.01},
+  "GW170818": {"gps": 1187058327.1, "network_matched_filter_snr": 11.3, "mass_1_source": 35.4, "mass_2_source": 26.7, "redshift": 0.21},
+  "GW170823": {"gps": 1187529256.5, "network_matched_filter_snr": 11.5, "mass_1_source": 39.5, "mass_2_source": 29.0, "redshift": 0.35}
+ }}

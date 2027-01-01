@@ -5,7 +5,7 @@ import copy
 
 import numpy as np
 
-from ..observation.anomaly import (LAG_S, Coincidence, Filtered, excess_power_search, matched_filter_search,
+from ..observation.anomaly import (Coincidence, Filtered, excess_power_search, lag_for, matched_filter_search,
                                    reweighted, template_bank)
 from ..observation.signal import Strain
 
@@ -68,7 +68,7 @@ def injection_recovery(h: Filtered, l: Filtered, target: float, threshold: float
                 tmpl = x.template(m1, m2)
                 ref = int((t0 - x.merger_offset(tmpl)) * x.fs)
                 z = np.abs(x.snr(tmpl))
-                w = int((LAG_S + 0.01) * x.fs)
+                w = int((lag_for(h, l) + 0.01) * x.fs)
                 i = ref - w + int(np.argmax(z[ref - w: ref + w]))
                 rho = float(z[i])
                 if rho > 5.5:
@@ -90,9 +90,9 @@ def validate_candidate(h: Filtered, l: Filtered, c: Coincidence, alpha: float, i
     def add(name: str, passed: bool, detail: dict) -> None:
         checks.append({"name": name, "passed": bool(passed), "detail": detail})
 
-    add("data quality flags", h.s.dq_ok is True and l.s.dq_ok is True, {"H1": h.s.dq_ok, "L1": l.s.dq_ok})
+    add("data quality flags", h.s.dq_ok is True and l.s.dq_ok is True, {h.s.detector: h.s.dq_ok, l.s.detector: l.s.dq_ok})
     add("no hardware injection", h.s.hw_injection is False and l.s.hw_injection is False,
-        {"H1": h.s.hw_injection, "L1": l.s.hw_injection})
+        {h.s.detector: h.s.hw_injection, l.s.detector: l.s.hw_injection})
     ep = excess_power_search(h, l)
     agree = abs(ep["time"] - c.merger_time) < 0.3
     add("unmodelled excess power agrees", ep["false_alarm_probability"] <= 0.05 and agree, ep)

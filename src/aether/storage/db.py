@@ -11,6 +11,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterator
 
+from ..integrations import redact
+
 MIGRATIONS = [
     """
     CREATE TABLE datasets(id TEXT PRIMARY KEY, event TEXT, detector TEXT, path TEXT NOT NULL,
@@ -56,6 +58,23 @@ MIGRATIONS = [
     CREATE TRIGGER exp_failed BEFORE UPDATE OF state ON experiments WHEN OLD.state = 'FAILED'
       BEGIN SELECT RAISE(ABORT, 'a failed experiment stays failed'); END;
     """,
+    """
+    ALTER TABLE catalogue ADD COLUMN params TEXT;
+    ALTER TABLE literature ADD COLUMN url TEXT;
+    CREATE TABLE sessions(id TEXT PRIMARY KEY, started_at TEXT NOT NULL, ended_at TEXT, end_reason TEXT,
+      version TEXT NOT NULL, heartbeat TEXT, checkpoint TEXT);
+    CREATE TABLE decisions(id INTEGER PRIMARY KEY, session_id TEXT, at TEXT NOT NULL, kind TEXT NOT NULL,
+      payload TEXT NOT NULL, reason TEXT NOT NULL);
+    CREATE TABLE notes(id INTEGER PRIMARY KEY, kind TEXT NOT NULL, ref TEXT NOT NULL, revision INTEGER NOT NULL,
+      created_at TEXT NOT NULL, body TEXT NOT NULL, record TEXT NOT NULL, UNIQUE(kind, ref, revision));
+    CREATE TABLE downloads(url TEXT PRIMARY KEY, event TEXT NOT NULL, state TEXT NOT NULL, bytes INTEGER NOT NULL,
+      total INTEGER, error TEXT, updated_at TEXT NOT NULL);
+    CREATE TABLE diagnostics(id INTEGER PRIMARY KEY, ref TEXT NOT NULL, at TEXT NOT NULL, text TEXT NOT NULL);
+    CREATE TRIGGER notes_no_update BEFORE UPDATE ON notes
+      BEGIN SELECT RAISE(ABORT, 'journal entries are append-only'); END;
+    CREATE TRIGGER notes_no_delete BEFORE DELETE ON notes
+      BEGIN SELECT RAISE(ABORT, 'journal entries are append-only'); END;
+    """,
 ]
 
 STATES = ("RUNNING", "SUCCESS", "FAILED", "INCONCLUSIVE", "NO_ANOMALY", "CANDIDATE",
@@ -83,8 +102,25 @@ class Database:
         self.con.execute("PRAGMA foreign_keys=ON")
         self.con.execute("PRAGMA journal_mode=WAL")
         version = self.con.execute("PRAGMA user_version").fetchone()[0]
+        if 0 < version < len(MIGRATIONS):  # keep a copy of existing research before changing the schema
+            self.backup(path.with_name(f"{path.stem}.pre-v{len(MIGRATIONS)}.bak"))
         for i, script in enumerate(MIGRATIONS[version:], start=version + 1):
             self.con.executescript(f"BEGIN; {script}; PRAGMA user_version={i}; COMMIT;")
+
+    def backup(self, dest: Path) -> Path:
+        """Consistent online copy via SQLite's backup API, verified before it replaces anything."""
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        tmp = dest.with_name(dest.name + ".tmp")
+        tmp.unlink(missing_ok=True)
+        target = sqlite3.connect(tmp)
+        try:
+            self.con.backup(target)
+            if target.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+                raise sqlite3.DatabaseError("backup failed its integrity check")
+        finally:
+            target.close()
+        tmp.replace(dest)
+        return dest
 
     def close(self) -> None:
         self.con.close()
@@ -110,7 +146,7 @@ class Database:
         self.con.execute("COMMIT")
 
     def log(self, level: str, message: str) -> None:
-        self.run("INSERT INTO logs(level,message,created_at) VALUES(?,?,?)", level, message, now())
+        self.run("INSERT INTO logs(level,message,created_at) VALUES(?,?,?)", level, redact(message), now())
 
     # ---- experiments -------------------------------------------------------
     def start_experiment(self, kind: str, objective: str, config: dict, env: dict, datasets: tuple[str, ...] = ()) -> str:
@@ -166,9 +202,11 @@ class Database:
                          now(), row["id"])
         return "queued"
 
-    def claim(self) -> dict | None:
+    def claim(self, exclude: tuple[str, ...] = ()) -> dict | None:
+        marks = ",".join("?" * len(exclude)) or "''"
         with self.transaction():
-            t = self.one("SELECT * FROM tasks WHERE state='QUEUED' AND not_before<=? ORDER BY priority DESC,id LIMIT 1", time.time())
+            t = self.one(f"SELECT * FROM tasks WHERE state='QUEUED' AND not_before<=? AND kind NOT IN ({marks}) "
+                         "ORDER BY priority DESC,id LIMIT 1", time.time(), *exclude)
             if t:
                 self.run("UPDATE tasks SET state='RUNNING',attempts=attempts+1,updated_at=? WHERE id=?", now(), t["id"])
                 t["attempts"] += 1

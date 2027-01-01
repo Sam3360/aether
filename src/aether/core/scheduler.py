@@ -3,12 +3,20 @@ from __future__ import annotations
 
 import os
 import signal
+import subprocess
 import sys
 import time
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import IO
 
 from .. import __version__
+from ..integrations.console import show
+from ..journal import writer as journal
+from ..research import planner
+from ..storage.db import new_id, now
+from . import resources
+from .config import Config
 from .engine import Engine
 
 
@@ -42,7 +50,7 @@ class Lock:
 
 
 def is_running(home: Path) -> bool:
-    lock = Lock(home / "data" / "engine.lock")
+    lock = Lock(Config.load(home).data / "engine.lock")
     free = lock.acquire()
     lock.release()
     return not free
@@ -51,53 +59,144 @@ def is_running(home: Path) -> bool:
 THEORY_PLAN = (("schwarzschild", [0.0]), ("reissner-nordstrom", [0.2, 0.5, 0.8]), ("bardeen", [0.2, 0.4, 0.7]))
 
 
-def run(engine: Engine, once: bool = False) -> int:
-    """Process tasks until stopped. With once=True, exit when nothing is ready."""
+def write_summaries(engine: Engine, day: date) -> None:
+    db = engine.db
+    plan = [p[3] for p in planner.proposals(db)[:5]]
+    year, week, _ = day.isocalendar()
+    journal.summary(db, "daily", day.isoformat(), plan)
+    journal.summary(db, "weekly", f"{year}-W{week:02d}", plan)
+    journal.registers(db, day.isoformat())
+    journal.export(db, engine.cfg.journal_dir)
+
+
+def daily_backup(engine: Engine) -> None:
+    cfg = engine.cfg
+    files = sorted(cfg.backup_dir.glob("aether-*.db"))
+    if files and time.time() - files[-1].stat().st_mtime < cfg.backup_hours * 3600:
+        return
+    engine.db.backup(cfg.backup_dir / f"aether-{datetime.now(timezone.utc):%Y%m%dT%H%M%S}.db")
+    for old in sorted(cfg.backup_dir.glob("aether-*.db"))[:-cfg.backup_keep]:
+        old.unlink()
+
+
+def execute(engine: Engine, task: dict, beat) -> None:
+    """Run one task. Experiments go to a child process so a hang or crash cannot take the engine down."""
     cfg, db = engine.cfg, engine.db
-    lock, stop = Lock(cfg.home / "data" / "engine.lock"), cfg.home / "data" / "stop"
+    if not (cfg.isolate_tasks and task["kind"] in planner.EXPERIMENT_KINDS):
+        engine.run_task(task)
+        return
+    started = now()
+    flags = {"creationflags": 0x00000200} if sys.platform == "win32" else {}  # own group: Ctrl+C stays with us
+    child = subprocess.Popen([sys.executable, "-m", "aether.cli.main", "--home", str(cfg.home), "run-task",
+                              str(task["id"])], stdin=subprocess.DEVNULL, **flags)
+    deadline = time.monotonic() + cfg.max_task_seconds
+    while child.poll() is None and time.monotonic() < deadline:
+        beat()
+        time.sleep(0.25)
+    reason = None
+    if child.poll() is None:
+        child.kill()
+        child.wait()
+        reason = f"exceeded the {cfg.max_task_seconds} s execution limit"
+    elif db.one("SELECT state FROM tasks WHERE id=?", task["id"])["state"] == "RUNNING":
+        reason = f"experiment process exited with code {child.returncode}"
+    if reason:
+        orphans = db.all("SELECT id FROM experiments WHERE state='RUNNING' AND started_at>=?", started)
+        for x in orphans:
+            db.finish_experiment(x["id"], "FAILED", "Execution interrupted", None, reason)
+            engine.record(x["id"])
+        db.settle(task["id"], "FAILED", reason)
+        db.log("ERROR", f"{task['kind']}: {reason}")
+
+
+def run(engine: Engine, once: bool = False) -> int:
+    """Research loop: do queued work, else plan one step, else sleep. once=True exits instead of sleeping."""
+    cfg, db = engine.cfg, engine.db
+    lock, stop, pause = Lock(cfg.data / "engine.lock"), cfg.data / "stop", cfg.data / "pause"
     for _ in range(20):  # a status probe may hold the lock for an instant
         if lock.acquire():
             break
         time.sleep(0.1)
     else:
         raise RuntimeError("the research engine is already running")
-    stopping = []
+    stopping: list[bool] = []
     old = {s: signal.signal(s, lambda *_: stopping.append(True)) for s in (signal.SIGINT, signal.SIGTERM)}
-    done = 0
+    colour, done, session, reason_blocked = cfg.neonprint, 0, new_id("SES"), None
+    last_beat, today = [0.0], datetime.now(timezone.utc).date()
+
+    def beat() -> None:
+        if time.monotonic() - last_beat[0] > 5:
+            last_beat[0] = time.monotonic()
+            db.run("UPDATE sessions SET heartbeat=? WHERE id=?", now(), session)
+
     try:
         stop.unlink(missing_ok=True)
-        pause = cfg.home / "data" / "pause"
         pause.unlink(missing_ok=True)
-        db.log("INFO", "engine started")
+        db.run("UPDATE sessions SET ended_at=ifnull(heartbeat,started_at),end_reason='did not shut down cleanly' "
+               "WHERE ended_at IS NULL")
+        db.run("INSERT INTO sessions(id,started_at,version) VALUES(?,?,?)", session, now(), __version__)
+        db.log("INFO", f"engine started (session {session})")
         if n := db.recover():
             db.log("WARNING", f"recovered {n} interrupted task(s)")
+        for x in db.all("SELECT e.id FROM experiments e LEFT JOIN notes n ON n.kind='experiment' AND n.ref=e.id "
+                        "WHERE n.id IS NULL AND e.finished_at IS NOT NULL"):
+            engine.record(x["id"])  # interrupted or pre-journal experiments get their notebook
         for model, values in THEORY_PLAN:
             db.enqueue("theory", {"model": model, "values": values, "software": __version__}, 40)
         db.run("INSERT OR REPLACE INTO meta VALUES('pid',?)", str(os.getpid()))
         while not stopping and not stop.exists():
+            beat()
             if pause.exists():  # takes effect between tasks
                 time.sleep(0.3)
                 continue
+            if datetime.now(timezone.utc).date() != today:
+                write_summaries(engine, today)
+                today = datetime.now(timezone.utc).date()
+            try:
+                daily_backup(engine)
+            except Exception as exc:
+                db.log("ERROR", f"backup failed: {exc}")
             slot = int(time.time() // (cfg.archive_check_hours * 3600))
             db.enqueue("scan", {"slot": slot}, 100)
-            task = db.claim()
+            midnight = today.isoformat()
+            count = db.one("SELECT count(*) n FROM experiments WHERE started_at>=?", midnight)["n"]
+            problem = resources.blocked(cfg) or (
+                f"daily limit of {cfg.max_experiments_per_day} experiments reached"
+                if count >= cfg.max_experiments_per_day else None)
+            if problem != reason_blocked:
+                db.log("WARNING" if problem else "INFO", problem or "resources available again")
+                reason_blocked = problem
+            exclude = planner.EXPERIMENT_KINDS if problem else ()
+            task = db.claim(exclude)
+            if not task and cfg.autonomous and not problem:
+                if planner.plan(db, session, engine.memory, cfg.literature_retry_hours):
+                    task = db.claim()
             if task:
-                print(f"running {task['kind']} {task['payload']}", flush=True)
+                show(f"running {task['kind']} {task['payload']}", "INFO", colour)
                 db.log("INFO", f"task started: {task['kind']} {task['payload']}")
-                engine.run_task(task)
+                execute(engine, task, beat)
                 state = db.one("SELECT state FROM tasks WHERE id=?", task["id"])["state"]
                 word = "will be retried" if state == "QUEUED" else state.lower()
                 db.log("INFO", f"task {word}: {task['kind']} {task['payload']}")
+                show(f"  {word}", {"done": "PASS", "failed": "FAIL"}.get(word, "WARNING"), colour)
+                db.run("UPDATE sessions SET checkpoint=? WHERE id=?", now(), session)
                 done += 1
             elif once:
                 break
             wait = cfg.pause_seconds if task else cfg.idle_seconds
             end = time.monotonic() + wait
             while time.monotonic() < end and not stopping and not stop.exists() and not pause.exists():
+                beat()
                 time.sleep(min(0.5, wait))
     finally:
+        reason = "stop requested" if stop.exists() or stopping else "queue exhausted" if once else "error"
         stop.unlink(missing_ok=True)
+        db.run("UPDATE sessions SET ended_at=?,end_reason=? WHERE id=?", now(), reason, session)
         db.log("INFO", "engine stopped")
+        try:
+            write_summaries(engine, today)
+        except Exception as exc:
+            db.log("ERROR", f"could not write summaries: {exc}")
         for s, h in old.items():
             signal.signal(s, h)
         lock.release()

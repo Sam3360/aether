@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import xml.etree.ElementTree as ET
 from typing import Any
 
@@ -25,6 +26,7 @@ def _arxiv(session: Any, query: str, limit: int) -> list[dict]:
             "published": e.findtext(f"{ATOM}published"),
             "abstract": " ".join(e.findtext(f"{ATOM}summary", "").split()),
             "source": "arXiv",
+            "url": e.findtext(f"{ATOM}id", "").strip(),
         })
     return out
 
@@ -39,14 +41,30 @@ def _crossref(session: Any, query: str, limit: int) -> list[dict]:
             "identifier": i.get("DOI", ""), "title": (i.get("title") or [""])[0],
             "authors": [f"{a.get('given', '')} {a.get('family', '')}".strip() for a in i.get("author", [])],
             "published": "-".join(str(p) for p in date if p), "abstract": i.get("abstract"), "source": "Crossref",
+            "url": f"https://doi.org/{i.get('DOI', '')}",
         })
     return out
+
+
+def _ads(session: Any, query: str, limit: int) -> list[dict]:
+    r = session.get("https://api.adsabs.harvard.edu/v1/search/query", timeout=30,
+                    headers={"Authorization": f"Bearer {os.environ['ADS_API_TOKEN']}"},
+                    params={"q": query, "rows": limit, "fl": "bibcode,title,author,pubdate,abstract"})
+    r.raise_for_status()
+    return [{"identifier": d["bibcode"], "title": (d.get("title") or [""])[0], "authors": d.get("author", []),
+             "published": d.get("pubdate"), "abstract": d.get("abstract"), "source": "NASA ADS",
+             "url": f"https://ui.adsabs.harvard.edu/abs/{d['bibcode']}"} for d in r.json()["response"]["docs"]]
 
 
 def search(query: str, session: Any = None, limit: int = 5) -> dict:
     session = session or requests.Session()
     records, failures, searched = [], [], []
-    for name, fn in (("arXiv", _arxiv), ("Crossref", _crossref)):
+    sources = [("arXiv", _arxiv), ("Crossref", _crossref)]
+    if os.environ.get("ADS_API_TOKEN"):
+        sources.append(("NASA ADS", _ads))
+    else:
+        failures.append("NASA ADS not searched: ADS_API_TOKEN is not set")
+    for name, fn in sources:
         try:
             records += [r for r in fn(session, query, limit) if r["identifier"] and r["title"]]
             searched.append(name)
@@ -63,9 +81,9 @@ def search(query: str, session: Any = None, limit: int = 5) -> dict:
 
 def store(db: Database, hypothesis_id: str, result: dict) -> None:
     for r in result["records"]:
-        db.run("INSERT OR IGNORE INTO literature(identifier,title,authors,published,abstract,source,retrieved_at) "
-               "VALUES(?,?,?,?,?,?,?)", r["identifier"], r["title"], json.dumps(r["authors"]), r["published"],
-               r["abstract"], r["source"], now())
+        db.run("INSERT OR IGNORE INTO literature(identifier,title,authors,published,abstract,source,retrieved_at,url) "
+               "VALUES(?,?,?,?,?,?,?,?)", r["identifier"], r["title"], json.dumps(r["authors"]), r["published"],
+               r["abstract"], r["source"], now(), r.get("url"))
         lid = db.one("SELECT id FROM literature WHERE identifier=?", r["identifier"])["id"]
         db.run("INSERT OR IGNORE INTO hypothesis_literature VALUES(?,?,?)", hypothesis_id, lid,
                "keyword match; relevance not assessed")
