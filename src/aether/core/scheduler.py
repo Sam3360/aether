@@ -1,11 +1,13 @@
 """Continuous loop with a single-instance lock, stop file and crash recovery (Windows and POSIX)."""
 from __future__ import annotations
 
+import json
 import os
 import signal
 import subprocess
 import sys
 import time
+from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import IO
@@ -14,8 +16,8 @@ from .. import __version__
 from ..integrations.console import show
 from ..journal import writer as journal
 from ..research import planner
-from ..storage.db import new_id, now
-from . import resources
+from ..storage.db import Database, new_id, now
+from . import queue, resources
 from .config import Config
 from .engine import Engine
 
@@ -112,7 +114,44 @@ def execute(engine: Engine, task: dict, beat) -> None:
         db.log("ERROR", f"{task['kind']}: {reason}")
 
 
-def run(engine: Engine, once: bool = False) -> int:
+@dataclass
+class RunReport:
+    """What a scheduler run actually did. `str()` is what the CLI prints."""
+
+    processed: int = 0
+    succeeded: int = 0
+    failed: int = 0
+    retrying: int = 0
+    notes: list[str] = field(default_factory=list)
+
+    def __str__(self) -> str:
+        head = (f"processed {self.processed} task(s): {self.succeeded} succeeded, {self.failed} failed, "
+                f"{self.retrying} waiting to retry")
+        return "\n".join([head, *(f"  {n}" for n in self.notes)])
+
+
+def leftovers(db: Database) -> list[str]:
+    """Why work remains, or why there was none."""
+    counts = {r["state"]: r["n"] for r in db.all("SELECT state,count(*) n FROM tasks GROUP BY state")}
+    notes = [f"queue history: {counts.get('DONE', 0)} done, {counts.get('FAILED', 0)} failed, "
+             f"{counts.get('QUEUED', 0)} queued"]
+    for t in queue.describe(db, engine_running=True):
+        if t["state"] == "QUEUED":
+            notes.append(f"task {t['id']} {t['kind']}: {t['why']}")
+        elif t["state"] == "FAILED":
+            notes.append(f"task {t['id']} {t['kind']} {t['why']}")
+    return notes[:12]
+
+
+def holder(cfg: Config) -> str:
+    try:
+        info = json.loads((cfg.data / "engine.json").read_text(encoding="utf-8"))
+        return f"PID {info['pid']}, started {info['started']}"
+    except (OSError, ValueError, KeyError):
+        return "details unavailable"
+
+
+def run(engine: Engine, once: bool = False) -> RunReport:
     """Research loop: do queued work, else plan one step, else sleep. once=True exits instead of sleeping."""
     cfg, db = engine.cfg, engine.db
     lock, stop, pause = Lock(cfg.data / "engine.lock"), cfg.data / "stop", cfg.data / "pause"
@@ -121,10 +160,12 @@ def run(engine: Engine, once: bool = False) -> int:
             break
         time.sleep(0.1)
     else:
-        raise RuntimeError("the research engine is already running")
+        raise RuntimeError(f"the research engine is already running for this home ({holder(cfg)}). It may have "
+                           "been started from the dashboard. Use 'aether stop' to end it.")
     stopping: list[bool] = []
     old = {s: signal.signal(s, lambda *_: stopping.append(True)) for s in (signal.SIGINT, signal.SIGTERM)}
-    colour, done, session, reason_blocked = cfg.neonprint, 0, new_id("SES"), None
+    colour, session, reason_blocked = cfg.neonprint, new_id("SES"), None
+    report, idle_said = RunReport(), False
     last_beat, today = [0.0], datetime.now(timezone.utc).date()
 
     def beat() -> None:
@@ -146,7 +187,11 @@ def run(engine: Engine, once: bool = False) -> int:
             engine.record(x["id"])  # interrupted or pre-journal experiments get their notebook
         for model, values in THEORY_PLAN:
             db.enqueue("theory", {"model": model, "values": values, "software": __version__}, 40)
+        (cfg.data / "engine.json").write_text(json.dumps({"pid": os.getpid(), "started": now()}), encoding="utf-8")
         db.run("INSERT OR REPLACE INTO meta VALUES('pid',?)", str(os.getpid()))
+        queued = db.one("SELECT count(*) n FROM tasks WHERE state='QUEUED'")["n"]
+        show(f"engine started (session {session}); {queued} task(s) queued. Ctrl+C or 'aether stop' ends it.",
+             "INFO", colour)
         while not stopping and not stop.exists():
             beat()
             if pause.exists():  # takes effect between tasks
@@ -175,6 +220,7 @@ def run(engine: Engine, once: bool = False) -> int:
                 if planner.plan(db, session, engine.memory, cfg.literature_retry_hours):
                     task = db.claim()
             if task:
+                idle_said = False
                 show(f"running {task['kind']} {task['payload']}", "INFO", colour)
                 db.log("INFO", f"task started: {task['kind']} {task['payload']}")
                 execute(engine, task, beat)
@@ -183,9 +229,19 @@ def run(engine: Engine, once: bool = False) -> int:
                 db.log("INFO", f"task {word}: {task['kind']} {task['payload']}")
                 show(f"  {word}", {"done": "PASS", "failed": "FAIL"}.get(word, "WARNING"), colour)
                 db.run("UPDATE sessions SET checkpoint=? WHERE id=?", now(), session)
-                done += 1
+                report.processed += 1
+                report.succeeded += state == "DONE"
+                report.failed += state == "FAILED"
+                report.retrying += state == "QUEUED"
             elif once:
                 break
+            elif not idle_said:  # say why nothing is happening, once
+                idle_said = True
+                why = problem or planner.why_idle(db)
+                show("idle: " + why, "WARNING", colour)
+                for line in leftovers(db):
+                    show("  " + line, "", colour)
+                db.log("INFO", "idle: " + why)
             wait = cfg.pause_seconds if task else cfg.idle_seconds
             end = time.monotonic() + wait
             while time.monotonic() < end and not stopping and not stop.exists() and not pause.exists():
@@ -202,5 +258,11 @@ def run(engine: Engine, once: bool = False) -> int:
             db.log("ERROR", f"could not write summaries: {exc}")
         for s, h in old.items():
             signal.signal(s, h)
+        (cfg.data / "engine.json").unlink(missing_ok=True)
         lock.release()
-    return done
+    if reason_blocked:
+        report.notes.append(f"experiments held back: {reason_blocked}")
+    elif not report.processed:
+        report.notes.append(planner.why_idle(db) if cfg.autonomous else "autonomous planning is off")
+    report.notes += leftovers(db)
+    return report

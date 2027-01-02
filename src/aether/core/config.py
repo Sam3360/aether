@@ -26,6 +26,10 @@ max_retries = 4
 retry_base_seconds = 60.0
 request_interval_seconds = 1.0
 literature = true
+connect_timeout_seconds = 15.0
+read_timeout_seconds = 120.0
+request_retries = 3
+catalogue_page_size = 50
 # autonomous research
 autonomous = true
 max_experiments_per_day = 40
@@ -62,6 +66,10 @@ class Config:
     retry_base_seconds: float = 60.0
     request_interval_seconds: float = 1.0
     literature: bool = True
+    connect_timeout_seconds: float = 15.0
+    read_timeout_seconds: float = 120.0
+    request_retries: int = 3
+    catalogue_page_size: int = 50
     autonomous: bool = True
     max_experiments_per_day: int = 40
     max_task_seconds: int = 1800

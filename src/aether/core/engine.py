@@ -20,7 +20,7 @@ from ..journal import writer as journal
 from ..observation import anomaly, parameters, signal
 from ..research import hypotheses, reports
 from ..research.plots import analysis_plot
-from ..storage.db import Database, now
+from ..storage.db import Database, config_hash, now
 from ..theory import relativity
 from ..validation import validation
 from .config import Config
@@ -47,7 +47,9 @@ def environment() -> dict:
 class Engine:
     def __init__(self, cfg: Config, db: Database, client: GWOSC | None = None):
         self.cfg, self.db = cfg, db
-        self.client = client or GWOSC(interval=cfg.request_interval_seconds)
+        self.client = client or GWOSC(interval=cfg.request_interval_seconds, timeout=cfg.read_timeout_seconds,
+                                      connect_timeout=cfg.connect_timeout_seconds, retries=cfg.request_retries,
+                                      page_size=cfg.catalogue_page_size)
         ref = json.loads(resources.files("aether.data").joinpath("reference_events.json").read_text(encoding="utf-8"))
         for name, gps in ref["events"].items():
             db.run("INSERT OR IGNORE INTO catalogue(name,gps,source,retrieved_at) VALUES(?,?,?,?)",
@@ -101,13 +103,18 @@ class Engine:
             raise signal.DataError("detector segments are not aligned")
         return [anomaly.Filtered(s) for s in out]
 
-    def queue_analysis(self, event: str) -> bool:
+    def queue_analysis(self, event: str, rerun: bool = False) -> str:
+        """'queued', 'pending', 'done', 'failed' or 'incomplete'. Never claims to queue when it did not."""
         """Keyed on the data checksums, so genuinely new data is analysed again."""
         pair = self.pair(event)
         if len(pair) < 2:
-            return False
-        return self.db.enqueue("analyse", {"event": event, "software": __version__,
-                                           "data": [r["sha256"] for r in pair]}, 80)
+            return "incomplete"
+        payload = {"event": event, "software": __version__, "data": [r["sha256"] for r in pair]}
+        outcome = self.db.request("analyse", payload, 80, rerun)
+        if outcome == "done":
+            row = self.db.one("SELECT state FROM tasks WHERE config_hash=?", config_hash("analyse", payload))
+            return "failed" if row["state"] == "FAILED" else "done"
+        return "pending" if outcome == "duplicate" else outcome
 
     def analyse(self, event: str) -> str:
         pair = self.pair(event)
@@ -508,7 +515,7 @@ class Engine:
         self.db.run("INSERT OR REPLACE INTO downloads VALUES(?,?,?,?,?,?,?)", url, event, state, done, total,
                     error, now())
 
-    def import_directory(self, folder: Path, source: str) -> list[str]:
+    def import_directory(self, folder: Path, source: str, rerun: bool = False) -> dict[str, str]:
         """Register local strain files. Their origin is recorded as unverified."""
         found = sorted(set(folder.glob("H-H1_*.hdf5")) | set(folder.glob("L-L1_*.hdf5")) | set(folder.glob("V-V1_*.hdf5")))
         if not found:
@@ -520,9 +527,7 @@ class Engine:
             event = known["name"] if known else f"segment-{int(start)}"
             datasets.register(self.db, self.cfg.raw_dir, path, event, source, False)
             events.add(event)
-        for ev in sorted(events):
-            self.queue_analysis(ev)
-        return sorted(events)
+        return {ev: self.queue_analysis(ev, rerun) for ev in sorted(events)}
 
     def run_task(self, task: dict) -> None:
         kind, p = task["kind"], task["payload"]
@@ -561,7 +566,7 @@ class Engine:
                 self.db.settle(task["id"], "QUEUED", str(exc), delay)
             else:
                 self.db.settle(task["id"], "FAILED", f"gave up after {task['attempts']} attempts: {exc}")
-            self.db.log("WARNING", f"{kind}: {exc}")
+            self.db.log("WARNING", f"{kind}: {type(exc).__name__}: {exc}")
             self._diagnose(f"task-{task['id']}", exc)
         except Exception as exc:
             self.db.settle(task["id"], "FAILED", f"{type(exc).__name__}: {exc}")
