@@ -27,19 +27,30 @@ def grid_summary(h: Filtered, l: Filtered, c: Coincidence, bank: list[tuple]) ->
     weight = np.exp((power - power.max()) / 2)
     weight /= weight.sum()
 
-    def interval(values: list[float]) -> dict:
+    def interval(values: list[float], grid: list[float] | None = None, ratio: float = 1.0) -> dict:
+        """Weighted 5-95% range, widened by half a grid step: a grid cannot resolve anything finer."""
         order = np.argsort(values)
         cdf = np.cumsum(weight[order])
         q = lambda x: float(np.array(values)[order][min(np.searchsorted(cdf, x), len(values) - 1)])  # noqa: E731
-        return {"median": q(0.5), "low_90": q(0.05), "high_90": q(0.95)}
+        low, high = q(0.05), q(0.95)
+        if grid:
+            points = sorted(set(grid))
+            i, j = points.index(low), points.index(high)
+            low = (points[i - 1] + low) / 2 if i else low
+            high = (points[j + 1] + high) / 2 if j + 1 < len(points) else high
+        return {"median": q(0.5), "low_90": low / ratio**0.5, "high_90": high * ratio**0.5}
 
-    out = {"method": "template-grid likelihood weights; indicative only, not parameter estimation",
+    totals = sorted({round(p[0] + p[1], 6) for _, p in rows})
+    step = (totals[-1] / totals[0]) ** (1 / (len(totals) - 1)) if len(totals) > 1 else 1.0
+    ratios = [round(p[1] / p[0], 6) for _, p in rows]
+    out = {"method": "template-grid likelihood weights, widened to grid resolution; indicative only, not "
+                     "parameter estimation",
            "best": {"mass_1": c.m1, "mass_2": c.m2, "chirp_mass": chirp_mass(c.m1, c.m2),
                     "mass_ratio": c.m2 / c.m1, "chi_eff": c.chi},
-           "chirp_mass_detector": interval([chirp_mass(p[0], p[1]) for _, p in rows]),
-           "mass_ratio": interval([p[1] / p[0] for _, p in rows])}
+           "chirp_mass_detector": interval([chirp_mass(p[0], p[1]) for _, p in rows], ratio=step),
+           "mass_ratio": interval(ratios, ratios)}
     if all(len(p) > 2 for _, p in rows):
-        out["chi_eff"] = interval([p[2] for _, p in rows])
+        out["chi_eff"] = interval([p[2] for _, p in rows], [p[2] for _, p in rows])
     return out
 
 
