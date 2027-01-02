@@ -11,3 +11,6 @@ checked against files downloaded directly from GWOSC.
 The `event-versions` list used in tests is a hand-written schema stand-in, NOT a recording.
 
 `*-1135136334-32.hdf5` (LIGO strain around GW151226), same repository, commit and licence.
+
+`gwosc_strain_files_GW150914_v2.json` reproduces the entries of the live API response for
+`event-versions/GW150914-v2/strain-files` read on 2027-01-02, merged from its two pages into one.

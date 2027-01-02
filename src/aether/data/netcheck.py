@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import socket
 import time
-from typing import Any
+from typing import Any, Callable
 
 import requests
 
@@ -16,11 +16,14 @@ TARGETS = (("GWOSC", "gwosc.org", "https://gwosc.org/api/v2/runs"),
            ("Crossref", "api.crossref.org", "https://api.crossref.org/works?rows=1"))
 
 
-def check(connect: float = 15, read: float = 120, session: Any = None, resolve=socket.getaddrinfo) -> list[dict]:
+def check(connect: float = 10, read: float = 20, session: Any = None, resolve=socket.getaddrinfo,
+          on_start: Callable[[str], None] | None = None) -> list[dict]:
     session = session or requests.Session()
     out = []
     for name, host, url in TARGETS:
         row = {"service": name, "ok": False, "stage": "dns", "detail": "", "seconds": None}
+        if on_start:
+            on_start(name)
         start = time.monotonic()
         try:
             resolve(host, 443)

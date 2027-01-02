@@ -158,3 +158,51 @@ def test_grid_intervals_never_claim_zero_uncertainty(engine, real_dir):
     p = engine.db.experiment(engine.analyse("GW150914"))["results"]["parameters"]
     for key in ("chirp_mass_detector", "mass_ratio"):
         assert p[key]["high_90"] > p[key]["low_90"]
+
+
+def _page(results):
+    return Response(body={"next": None, "results": results})
+
+
+def test_strain_files_come_from_an_earlier_version_when_the_newest_has_none():
+    real = json.loads((FIX / "gwosc_strain_files_GW150914_v2.json").read_text())["results"]
+    listing = [{"name": "GW150914", "shortName": f"GW150914-v{n}"} for n in (1, 2, 4)]
+    session = Session(_page([]), _page(listing), Response(status=404), _page(real))  # v4 empty, v3 missing here
+    used, files = GWOSC(session, interval=0).usable_strain_files("GW150914", "GW150914-v4")
+    assert used == "GW150914-v2" and set(files) == {"H1", "L1"}
+    assert all(u.endswith("_4_V2-1126259446-32.hdf5") for u in files.values())
+
+
+def test_no_usable_version_is_a_clear_error():
+    session = Session(_page([]), _page([]))
+    with pytest.raises(Exception, match="tried GW9-v1"):
+        GWOSC(session, interval=0).usable_strain_files("GW9", "GW9-v1")
+
+
+def test_download_falls_back_and_registers_the_files(engine, monkeypatch):
+    monkeypatch.setattr(engine.client, "strain_files", lambda vid: {} if vid.endswith("v4") else {
+        d: f"https://x/{d[0]}-{d}_LOSC_4_V2-1126259446-32.hdf5" for d in ("H1", "L1")})
+    monkeypatch.setattr(engine.client, "_pages", lambda *a, **k: [])
+
+    def fetch(url, dest, limit, progress=None):
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes((FIX / url.rsplit("/", 1)[1]).read_bytes())
+        return dest
+
+    monkeypatch.setattr(engine.client, "download", fetch)
+    engine.download("GW150914", "GW150914-v4")
+    assert engine.db.one("SELECT count(*) n FROM datasets")["n"] == 2
+    assert "GW150914-v3" in engine.db.one("SELECT message FROM logs WHERE message LIKE '%no 32 s files%'")["message"]
+
+
+def test_ctrl_c_exits_without_a_traceback(tmp_path, monkeypatch, capsys):
+    from aether.cli.main import main
+    from aether.data import netcheck as module
+    assert main(["--home", str(tmp_path), "init"]) == 0
+
+    def interrupted(*a, **k):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(module, "check", interrupted)
+    assert main(["--home", str(tmp_path), "netcheck"]) == 130
+    assert "interrupted" in capsys.readouterr().err
