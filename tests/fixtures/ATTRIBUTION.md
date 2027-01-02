@@ -9,3 +9,5 @@ checked against files downloaded directly from GWOSC.
 `gwosc_strain_files_GW170817.json` is an excerpt of the GWOSC API v2 response for
 `event-versions/GW170817-v1/strain-files`, transcribed from a stored copy of the page.
 The `event-versions` list used in tests is a hand-written schema stand-in, NOT a recording.
+
+`*-1135136334-32.hdf5` (LIGO strain around GW151226), same repository, commit and licence.

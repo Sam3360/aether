@@ -80,6 +80,6 @@ def noise_dir(tmp_path):
 def real_dir(tmp_path):
     d = tmp_path / "real"
     d.mkdir()
-    for f in FIX.glob("[HL]-*.hdf5"):
+    for f in FIX.glob("[HL]-*1126259446-32.hdf5"):
         shutil.copy(f, d)
     return d

@@ -138,7 +138,7 @@ def test_lifecycle_survives_api_restart_and_client_exit(tmp_path):
 
 def test_real_data_series_missing_dataset_and_report(api):
     cfg, c = api
-    shutil.copytree(FIX, cfg.home / "in", ignore=shutil.ignore_patterns("*template*", "*.json", "*.md"))
+    shutil.copytree(FIX, cfg.home / "in", ignore=shutil.ignore_patterns("*template*", "*.json", "*.md", "*1135136334*"))
     from aether.core.engine import Engine
     db = Database(cfg.db_path)
     engine = Engine(cfg, db)
@@ -243,3 +243,22 @@ def test_tabs_pages_and_clean_close(ui):
     d.close()
     d.close()  # idempotent
     assert d.closed and d.pool._shutdown
+
+
+def test_queue_endpoint_and_page(ui):
+    d, pump, _, cfg = ui
+    d.client.call("tasks", {"kind": "theory", "model": "bardeen", "values": [0.3]})
+    d.show("Queue")
+    pump(2.5)
+    assert "not running" in d.tasks["1"]["why"]
+    d.queue_table.tree.selection_set("1")
+    pump(0.5)
+    d.retry_task()  # only failed tasks can be retried
+    pump(1)
+    assert d.last_notice == ("error", "only a FAILED task can be retried")
+    db = Database(cfg.db_path)
+    db.run("UPDATE tasks SET state='FAILED',error='boom'")
+    db.close()
+    d.retry_task()
+    pump(1.5)
+    assert d.last_notice[0] == "success"
