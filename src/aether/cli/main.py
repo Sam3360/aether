@@ -11,10 +11,10 @@ from importlib.util import find_spec
 from pathlib import Path
 
 from .. import __version__
-from ..core import scheduler
+from ..core import queue, resources, scheduler
 from ..core.config import TEMPLATE, Config
 from ..core.engine import Engine, environment
-from ..data import datasets
+from ..data import datasets, netcheck
 from ..data.gwosc import ArchiveError, NetworkError
 from ..integrations.console import style
 from ..integrations.diagnostics import explain
@@ -44,6 +44,9 @@ def parser() -> argparse.ArgumentParser:
     db_.add_argument("--url", help="remote API, https://host:port")
     db_.add_argument("--token-file", type=Path)
     db_.add_argument("--cafile", help="certificate to trust for a self-signed server")
+    sub.add_parser("queue", help="show tasks and why they are waiting")
+    sub.add_parser("retry", help="requeue failed tasks").add_argument("id", nargs="?", type=int)
+    sub.add_parser("netcheck", help="test DNS, connection and API for each online service")
     for name in ("backup", "verify-live"):
         sub.add_parser(name)
     sub.add_parser("run-task", help=argparse.SUPPRESS).add_argument("id", type=int)
@@ -57,6 +60,7 @@ def parser() -> argparse.ArgumentParser:
     im = sub.add_parser("import", help="register local GWOSC HDF5 files")
     im.add_argument("folder", type=Path)
     im.add_argument("--source", required=True, help="where the files came from")
+    im.add_argument("--rerun", action="store_true", help="analyse again even if this data was already analysed")
     sub.add_parser("analyse").add_argument("event")
     th = sub.add_parser("theory")
     th.add_argument("model", choices=["schwarzschild", "reissner-nordstrom", "bardeen", "schwarzschild-de-sitter"])
@@ -97,17 +101,30 @@ def doctor(engine: Engine) -> int:
 
 
 def verify_live(engine: Engine) -> int:
-    """Real end-to-end check against GWOSC: discover, download, analyse GW150914, compare."""
-    event = next((e for e in engine.client.events() if e["name"] == "GW150914"), None)
-    if not event:
-        raise ArchiveError("GW150914 is not in the returned event list")
-    engine.scan()
-    engine.download("GW150914", event["version_id"])
-    eid = engine.analyse("GW150914")
+    """Real end-to-end check against GWOSC: find, download, analyse GW150914 and compare."""
+    step = "finding GW150914"
+    try:
+        print(step, "...", flush=True)
+        event = engine.client.find("GW150914")
+        engine.db.run("INSERT OR REPLACE INTO catalogue(name,gps,source,retrieved_at,params) VALUES(?,?,?,?,?)",
+                      "GW150914", event["gps"], "GWOSC API v2", now(), json.dumps({**event["params"], "gps": event["gps"]}))
+        step = "downloading strain"
+        print(step, "...", flush=True)
+        engine.download("GW150914", event["version_id"])
+        step = "analysing"
+        print(step, "...", flush=True)
+        eid = engine.analyse("GW150914")
+    except Exception as exc:
+        print(f"FAILED while {step}: {type(exc).__name__}: {exc}", file=sys.stderr)
+        print("Run 'aether netcheck' to locate a network problem. Partial downloads resume.", file=sys.stderr)
+        return 1
     e = engine.db.experiment(eid)
-    print(eid, e["state"], json.dumps((e["results"] or {}).get("reproduction"), indent=2))
-    ok = e["state"] != "FAILED" and all(d["detector"] for d in e["datasets"])
-    return 0 if ok else 1
+    rep = (e["results"] or {}).get("reproduction")
+    print(eid, e["state"], json.dumps(rep, indent=2))
+    verified = all(d["verified_origin"] for d in e["datasets"])
+    print("datasets came from GWOSC" if verified else
+          "note: identical files were already registered from another source, so their origin label is unchanged")
+    return 0 if e["state"] != "FAILED" and rep and rep["reproduced"] else 1
 
 
 def status(engine: Engine) -> None:
@@ -160,7 +177,7 @@ def main(argv: list[str] | None = None) -> int:
         elif a.cmd == "status":
             status(engine)
         elif a.cmd == "start":
-            print(f"processed {scheduler.run(engine, a.once)} task(s)")
+            print(scheduler.run(engine, a.once))
         elif a.cmd == "stop":
             (cfg.data / "stop").touch()
             print("stop requested; the engine exits after its current task")
@@ -177,6 +194,24 @@ def main(argv: list[str] | None = None) -> int:
                 raise KeyError("no such running task")
             task["payload"] = json.loads(task["payload"])
             engine.run_task(task)
+        elif a.cmd == "queue":
+            running = scheduler.is_running(home)
+            blocked = resources.blocked(cfg)
+            rows = queue.describe(db, running, (cfg.data / "pause").exists(), blocked)
+            print(f"engine: {'running (' + scheduler.holder(cfg) + ')' if running else 'not running'}")
+            for t in rows:
+                subject = t["payload"].get("event") or t["payload"].get("model") or t["payload"].get("experiment", "")
+                print(f"{t['id']:>4}  {t['state']:<7} {t['kind']:<11} {subject:<24} {t['why'][:200]}")
+            if not rows:
+                print("the queue is empty")
+        elif a.cmd == "retry":
+            print(f"requeued {queue.retry(db, a.id)} failed task(s)")
+        elif a.cmd == "netcheck":
+            rows = netcheck.check(cfg.connect_timeout_seconds, cfg.read_timeout_seconds)
+            for r in rows:
+                state = "PASS" if r["ok"] else "FAIL"
+                print(style(f"{state}  {r['service']:<14} {r['seconds']:>7}s  {r['detail']}", state, cfg.neonprint))
+            return 0 if all(r["ok"] for r in rows) else 1
         elif a.cmd == "backup":
             print(db.backup(cfg.backup_dir / f"aether-manual-{now().replace(':', '')}.db"))
         elif a.cmd == "verify-live":
@@ -202,7 +237,12 @@ def main(argv: list[str] | None = None) -> int:
         elif a.cmd == "scan":
             print(engine.scan())
         elif a.cmd == "import":
-            print("imported and queued:", engine.import_directory(a.folder, a.source))
+            says = {"queued": "queued for analysis", "pending": "already queued or running",
+                    "done": "NOT queued: this data was already analysed (use --rerun to repeat)",
+                    "failed": "NOT queued: its analysis failed before (use: aether retry, or --rerun)",
+                    "incomplete": "NOT queued: data from two detectors is needed"}
+            for event, outcome in engine.import_directory(a.folder, a.source, a.rerun).items():
+                print(f"{event}: imported; {says[outcome]}")
         elif a.cmd in ("analyse", "validate", "theory"):
             if a.cmd == "analyse":
                 eid = engine.analyse(a.event)

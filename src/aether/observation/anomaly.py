@@ -15,7 +15,7 @@ import numpy as np
 from scipy import ndimage, signal
 
 from .signal import Strain, psd_on_grid, spectrogram, whiten
-from .waveforms import imr_waveform
+from .waveforms import imr_waveform, taylorf2_aligned
 
 LAG_S = 0.015  # light travel time H1-L1 (10 ms) plus timing error
 _LAGS = {frozenset(("H1", "L1")): LAG_S, frozenset(("H1", "V1")): 0.033, frozenset(("L1", "V1")): 0.032}
@@ -23,6 +23,12 @@ _LAGS = {frozenset(("H1", "L1")): LAG_S, frozenset(("H1", "V1")): 0.033, frozens
 
 def lag_for(a: "Filtered", b: "Filtered") -> float:
     return _LAGS.get(frozenset((a.s.detector, b.s.detector)), LAG_S)
+
+
+def spin_bank() -> list[tuple[float, float, float]]:
+    """Aligned-spin inspiral bank, fixed from physical ranges (not tuned to any event)."""
+    return [(float(M / (1 + q)), float(M * q / (1 + q)), chi) for M in np.geomspace(14, 35, 16)
+            for q in (1.0, 0.5, 0.3) for chi in (-0.3, 0.0, 0.2, 0.4, 0.6)]
 
 
 def template_bank(mtot: tuple[float, float] = (14, 100), n: int = 24, qs: tuple[float, ...] = (1.0, 0.6, 0.35)) -> list[tuple[float, float]]:
@@ -36,7 +42,7 @@ class Filtered:
         self.s, self.n, self.fs = s, len(s.data), s.fs
         self.fmin, self.fmax = fmin, min(fmax, 0.45 * s.fs)
         self.df = s.fs / self.n
-        self._templates: dict[tuple[float, float], np.ndarray] = {}
+        self._templates: dict[tuple, np.ndarray] = {}
         self.f = np.fft.rfftfreq(self.n, 1 / s.fs)
         self.S = psd_on_grid(s.data, s.fs, seg_s)
         self.d = np.fft.rfft(s.data * signal.windows.tukey(self.n, 2 * s.fs / self.n)) / s.fs
@@ -44,12 +50,16 @@ class Filtered:
         self.valid = slice(int(edge_s * s.fs), self.n - int(edge_s * s.fs))
         self.white = whiten(s.data, s.fs, self.S, self.fmin, self.fmax)
 
-    def template(self, m1: float, m2: float) -> np.ndarray:
+    def template(self, m1: float, m2: float, chi: float | None = None) -> np.ndarray:
         """Aligned so the envelope peak (merger) is at t=0, making trigger times comparable across the bank."""
-        if (m1, m2) not in self._templates:
-            h = imr_waveform(self.f, m1, m2, self.fmin)
-            self._templates[m1, m2] = h * np.exp(2j * np.pi * self.f * self.merger_offset(h))
-        return self._templates[m1, m2]
+        key = (m1, m2, chi)
+        if key not in self._templates:
+            h = (imr_waveform(self.f, m1, m2, self.fmin) if chi is None
+                 else taylorf2_aligned(self.f, m1, m2, chi, self.fmin))
+            if len(self._templates) >= 128:  # bound memory for large banks
+                self._templates.pop(next(iter(self._templates)))
+            self._templates[key] = h * np.exp(2j * np.pi * self.f * self.merger_offset(h))
+        return self._templates[key]
 
     def _series(self, integrand: np.ndarray) -> np.ndarray:
         q = np.zeros(self.n, complex)
@@ -102,6 +112,12 @@ class Coincidence:
     background_max: float = 0.0
     detectors: str = "H1,L1"  # order of the _h/_l fields
 
+    chi: float | None = None  # None: non-spinning IMR model; a number: aligned-spin inspiral model
+
+    @property
+    def params(self) -> tuple:
+        return (self.m1, self.m2) if self.chi is None else (self.m1, self.m2, self.chi)
+
     def to_dict(self) -> dict:
         return asdict(self)
 
@@ -132,8 +148,8 @@ def _background(pairs: list[tuple[np.ndarray, np.ndarray]], fs: float, lag: int,
 def matched_filter_search(h: Filtered, l: Filtered, bank: list[tuple[float, float]], step_s: float = 0.1) -> Coincidence:
     lag = int(lag_for(h, l) * h.fs)
     pairs, peaks = [], []
-    for m1, m2 in bank:
-        th, tl = h.template(m1, m2), l.template(m1, m2)
+    for params in bank:
+        th, tl = h.template(*params), l.template(*params)
         a = np.abs(h.snr(th))[h.valid].copy()
         b = np.abs(l.snr(tl))[l.valid].copy()
         # chi-squared veto applied to the loudest samples of each detector
@@ -151,19 +167,21 @@ def matched_filter_search(h: Filtered, l: Filtered, bank: list[tuple[float, floa
                 seg *= new / arr[i]
         comb = np.sqrt(a**2 + _windowed_max(b, lag) ** 2)
         i = int(np.argmax(comb))
-        peaks.append((float(comb[i]), i, m1, m2, a, b))
-        pairs.append((a, b))
-    stat, i, m1, m2, a, b = max(peaks, key=lambda p: p[0])
+        pairs.append((a.astype(np.float32), b.astype(np.float32)))
+        peaks.append((float(comb[i]), i, params))
+    n = max(range(len(peaks)), key=lambda k: peaks[k][0])
+    stat, i, params = peaks[n]
+    a, b = pairs[n]
     j = max(0, i - lag) + int(np.argmax(b[max(0, i - lag): i + lag + 1]))
     bg = _background(pairs, h.fs, lag, i, step_s)
     louder = int(np.sum(bg >= stat))
     off = h.valid.start
-    th, tl = h.template(m1, m2), l.template(m1, m2)
+    th, tl = h.template(*params), l.template(*params)
     return Coincidence(
         statistic=stat, time_h=(i + off) / h.fs, time_l=(j + off) / h.fs,
         snr_h=float(np.abs(h.snr(th)[i + off])), snr_l=float(np.abs(l.snr(tl)[j + off])),
         chisq_h=h.reduced_chisq(th, i + off), chisq_l=l.reduced_chisq(tl, j + off),
-        m1=m1, m2=m2, slides=len(bg), louder_slides=louder, background_seconds=len(bg) * len(a) / h.fs,
+        m1=params[0], m2=params[1], chi=params[2] if len(params) > 2 else None, slides=len(bg), louder_slides=louder, background_seconds=len(bg) * len(a) / h.fs,
         false_alarm_probability=(1 + louder) / (1 + len(bg)),
         merger_time=(i + off) / h.fs + h.merger_offset(th), background_max=float(bg.max()),
         detectors=f"{h.s.detector},{l.s.detector}",
@@ -202,7 +220,7 @@ def excess_power_search(h: Filtered, l: Filtered, step_s: float = 0.1) -> dict:
 
 def fitted_model(det: Filtered, c: Coincidence, ti: float) -> np.ndarray:
     """Best template with least-squares amplitude and phase at time ti (frequency domain)."""
-    t = det.template(c.m1, c.m2)
+    t = det.template(*c.params)
     i = int(round(ti * det.fs))
     amp = det.snr(t)[i] / det.sigma(t)
     return amp * t * np.exp(-2j * np.pi * det.f * i / det.fs)

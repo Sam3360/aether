@@ -17,6 +17,9 @@ LIMITS = {
                 "A statistically unusual result is not by itself astrophysically meaningful.",
     "validation": "All checks reuse the same two detectors and whitening. Excess power is template-free but not an "
                   "independent observation. Noise controls are simulated Gaussian noise and do not contain glitches.",
+    "spin": "TaylorF2 inspiral with equal aligned spins and leading spin-orbit term; no merger or ringdown, no "
+            "precession; total mass up to 35 Msun. Run after seeing the failed reproduction, so not blind.",
+    "sensitivity": "Same data and template; only the frequency band changes.",
     "followup": "Diagnostic run made after seeing the first result; it does not replace the failed reproduction.",
     "residual": "Same data as the parent analysis, so not an independent observation.",
     "convergence": "Numerical accuracy only; says nothing about whether a model describes nature.",

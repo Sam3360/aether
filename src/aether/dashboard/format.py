@@ -40,22 +40,37 @@ def candidate(e: dict) -> str:
         return "No signal results recorded for this experiment."
     ref = e.get("reference")
     out = [f"{e['id']}: {e['state']}", "",
-           f"Network statistic {m['statistic']:.2f}   H1 {m['snr_h']:.2f}   L1 {m['snr_l']:.2f}",
+           f"Network statistic {m['statistic']:.2f}   {m.get('detectors', 'H1,L1')}: {m['snr_h']:.2f}, {m['snr_l']:.2f}",
            f"Time-slide false-alarm probability {m['false_alarm_probability']:.4f} "
            f"({m['louder_slides']} of {m['slides']} slides louder)",
-           f"Best template masses {m['m1']:.1f} + {m['m2']:.1f} solar (a label, not a parameter estimate)",
-           f"Template-free excess power FAP {res['excess_power']['false_alarm_probability']:.4f}",
-           f"Residual correlation p-value {res['residual']['p_value']:.3f}",
-           f"Trigger GPS time {res['trigger_gps']:.3f}", "",
-           "Reference comparison",
-           (f"  {ref['name']} at GPS {ref['gps']:.2f}; offset {ref['offset_s']:+.3f} s\n  source: {ref['source']}\n"
-            "  published SNR and masses: unavailable (not stored)") if ref else
-           "  no matching reference found in the sources searched", "", "Detector quality"]
-    for det, q in res["data_quality"].items():
-        out.append(f"  {det}: quality flags pass = {val(q['dq_pass'])}, hardware injection = {val(q['hardware_injection'])}")
-    out += ["", "Noise statistics"]
-    for det, n in res["noise"].items():
-        out.append(f"  {det}: excess kurtosis {n['excess_kurtosis']:.3f}, RMS variation {n['rms_variation']:.3f}")
+           f"Best template masses {m['m1']:.1f} + {m['m2']:.1f} solar (detector frame)"
+           + (f", chi {m['chi']:+.2f} (inspiral-only aligned-spin model)" if m.get("chi") is not None else "")]
+    if res.get("excess_power"):
+        out.append(f"Template-free excess power FAP {res['excess_power']['false_alarm_probability']:.4f}")
+        out.append(f"Residual correlation p-value {res['residual']['p_value']:.3f}")
+    if res.get("trigger_gps"):
+        out += [f"Trigger GPS time {res['trigger_gps']:.3f}", "", "Reference comparison",
+                (f"  {ref['name']} at GPS {ref['gps']:.2f}; offset {ref['offset_s']:+.3f} s\n  source: {ref['source']}")
+                if ref else "  no matching reference found in the sources searched"]
+    params = res.get("parameters")
+    if params and params.get("comparison"):
+        out += ["", "Parameters: AETHER grid estimate (indicative) vs published"]
+        for row in params["comparison"]:
+            ours = row["aether_90"]
+            mine = (f"{ours['median']:.2f} [{ours['low_90']:.2f}, {ours['high_90']:.2f}]" if ours else NA)
+            theirs = f"{row['published']:.2f}" + (f" [{row['published_low']:.2f}, {row['published_high']:.2f}]"
+                                                   if row["published_low"] is not None else "")
+            out.append(f"  {row['parameter']}: {mine}  |  published {theirs}")
+    if res.get("third_detector"):
+        out += ["", "Third detector: " + ", ".join(f"{k} = {v}" for k, v in res["third_detector"].items())]
+    if res.get("data_quality"):
+        out += ["", "Detector quality"]
+        for det, q in res["data_quality"].items():
+            out.append(f"  {det}: quality flags pass = {val(q['dq_pass'])}, hardware injection = "
+                       f"{val(q['hardware_injection'])}")
+        out += ["", "Noise statistics"]
+        for det, n in res["noise"].items():
+            out.append(f"  {det}: excess kurtosis {n['excess_kurtosis']:.3f}, RMS variation {n['rms_variation']:.3f}")
     out.append("\nA statistical candidate is not proof of an astrophysical or new physical effect.")
     return "\n".join(out)
 

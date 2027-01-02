@@ -4,6 +4,7 @@ from __future__ import annotations
 import copy
 
 import numpy as np
+from scipy.stats import binomtest
 
 from ..observation.anomaly import (Coincidence, Filtered, excess_power_search, lag_for, matched_filter_search,
                                    reweighted, template_bank)
@@ -79,7 +80,8 @@ def injection_recovery(h: Filtered, l: Filtered, target: float, threshold: float
         found += ok
         trials.append({"time": float(t0), "total_mass": float(M), "recovered_statistic": best, "found": bool(ok)})
     return {"simulated_signals": True, "injected_network_snr": target, "threshold": threshold,
-            "found": int(found), "n": n, "efficiency": found / n, "trials": trials}
+            "found": int(found), "n": n, "efficiency": found / n,
+            "efficiency_95_ci": [float(x) for x in binomtest(found, n).proportion_ci(method="exact")], "trials": trials}
 
 
 def validate_candidate(h: Filtered, l: Filtered, c: Coincidence, alpha: float, injections: int,
@@ -96,7 +98,7 @@ def validate_candidate(h: Filtered, l: Filtered, c: Coincidence, alpha: float, i
     ep = excess_power_search(h, l)
     agree = abs(ep["time"] - c.merger_time) < 0.3
     add("unmodelled excess power agrees", ep["false_alarm_probability"] <= 0.05 and agree, ep)
-    alt = matched_filter_search(Filtered(h.s, seg_s=2.0), Filtered(l.s, seg_s=2.0), [(c.m1, c.m2)])
+    alt = matched_filter_search(Filtered(h.s, seg_s=2.0), Filtered(l.s, seg_s=2.0), [c.params])
     add("robust to PSD segment length",
         alt.false_alarm_probability <= alpha and abs(alt.merger_time - c.merger_time) < 0.05
         and abs(alt.statistic / c.statistic - 1) < 0.2, alt.to_dict())

@@ -13,7 +13,7 @@ from aether.validation import validation
 
 @pytest.fixture(scope="module")
 def event():
-    return [anomaly.Filtered(signal.load_strain(next(FIX.glob(f"{d[0]}-{d}_*.hdf5")))) for d in ("H1", "L1")]
+    return [anomaly.Filtered(signal.load_strain(next(FIX.glob(f"{d[0]}-{d}_*1126259446-32.hdf5")))) for d in ("H1", "L1")]
 
 
 @pytest.fixture(scope="module")

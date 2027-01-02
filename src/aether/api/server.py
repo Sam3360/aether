@@ -37,6 +37,8 @@ def route(cfg: Config, db: Database, method: str, parts: list[str], query: dict,
     if method == "POST":
         if head == "engine" and len(rest) == 1:
             return service.command(cfg, db, rest[0])
+        if head == "tasks" and len(rest) == 2 and rest[1] == "retry":
+            return service.retry(db, rest[0])
         if head == "tasks" and not rest:
             return service.submit(cfg, db, body)
     elif head == "status":
@@ -67,6 +69,10 @@ def route(cfg: Config, db: Database, method: str, parts: list[str], query: dict,
         return service.models()
     elif head == "preview":
         return series.theory(query.get("model", ""), float(query.get("param", 0)), float(query.get("b", 6)))
+    elif head == "queue":
+        return service.queue_view(cfg, db)
+    elif head == "network":
+        return service.network(cfg)
     elif head == "scheduler":
         return service.scheduler_view(cfg, db)
     elif head == "journal":

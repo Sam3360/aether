@@ -48,3 +48,36 @@ def imr_waveform(freqs: np.ndarray, m1: float, m2: float, f_low: float = 30.0) -
     phase = sum((a * eta**2 + b * eta + c) * v ** (k - 5) for k, (a, b, c) in _PHASE.items()) / eta
     out[band] = amp * np.exp(1j * phase)
     return out
+
+
+def taylorf2_aligned(freqs: np.ndarray, m1: float, m2: float, chi: float = 0.0, f_low: float = 30.0) -> np.ndarray:
+    """TaylorF2 stationary-phase inspiral: 3.5PN non-spinning phase plus the 1.5PN spin-orbit term.
+
+    Approximations: both spins aligned with the orbit and equal (chi1 = chi2 = chi); spin-spin and
+    higher-order spin terms omitted; Newtonian amplitude; ends at the Schwarzschild ISCO, so there is
+    NO merger or ringdown. Useful only where the inspiral dominates the band (total mass below about
+    35 Msun). See Buonanno et al., Phys. Rev. D 80, 084043 for the TaylorF2 family.
+    """
+    if m1 <= 0 or m2 <= 0 or not -1 < chi < 1:
+        raise ValueError("masses must be positive and |chi| < 1")
+    total = (m1 + m2) * MSUN_S
+    eta = m1 * m2 / (m1 + m2) ** 2
+    band = (freqs >= f_low) & (freqs < 1 / (6**1.5 * np.pi * total))
+    x = freqs[band]
+    v = (np.pi * total * x) ** (1 / 3)
+    euler, v_isco = 0.5772156649015329, 6**-0.5
+    beta = (113 / 12 - 19 * eta / 3) * chi
+    series = (
+        1
+        + (20 / 9) * (743 / 336 + 11 * eta / 4) * v**2
+        + (4 * beta - 16 * np.pi) * v**3
+        + 10 * (3058673 / 1016064 + 5429 * eta / 1008 + 617 * eta**2 / 144) * v**4
+        + np.pi * (38645 / 756 - 65 * eta / 9) * (1 + 3 * np.log(v / v_isco)) * v**5
+        + (11583231236531 / 4694215680 - 640 * np.pi**2 / 3 - 6848 * euler / 21 - 6848 * np.log(4 * v) / 21
+           + (-15737765635 / 3048192 + 2255 * np.pi**2 / 12) * eta + 76055 * eta**2 / 1728
+           - 127825 * eta**3 / 1296) * v**6
+        + np.pi * (77096675 / 254016 + 378515 * eta / 1512 - 74045 * eta**2 / 756) * v**7
+    )
+    out = np.zeros(freqs.shape, dtype=complex)
+    out[band] = x ** (-7 / 6) * np.exp(-1j * 3 / (128 * eta) * v**-5 * series)
+    return out

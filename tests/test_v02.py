@@ -42,7 +42,7 @@ def test_ignored_range_restarts_and_bad_range_is_refused(tmp_path):
 
 
 def test_download_registers_real_files_and_queues_once(engine, monkeypatch):
-    urls = {d: next(FIX.glob(f"{d[0]}-{d}_*.hdf5")) for d in ("H1", "L1")}
+    urls = {d: next(FIX.glob(f"{d[0]}-{d}_*1126259446-32.hdf5")) for d in ("H1", "L1")}
     monkeypatch.setattr(engine.client, "strain_files", lambda _: {d: f"https://x/{p.name}" for d, p in urls.items()})
 
     def fetch(url, dest, limit, progress=None):

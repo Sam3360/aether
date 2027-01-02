@@ -19,7 +19,7 @@ from . import charts, native
 from . import format as fmt
 from .client import ApiError, Client, Offline
 
-PAGES = ("Overview", "Research", "Observational lab", "Theoretical lab", "Experiments", "Hypotheses", "Journal",
+PAGES = ("Overview", "Queue", "Research", "Observational lab", "Theoretical lab", "Experiments", "Hypotheses", "Journal",
          "Data", "Timeline", "Reports", "Settings")
 FONT = "Segoe UI" if sys.platform == "win32" else "DejaVu Sans"
 
@@ -32,7 +32,7 @@ class Dashboard:
     def __init__(self, client: Client):
         self.client = client
         self.win = vi.Window("AETHER", size=(1280, 860), theme="aether")
-        self.win.set_min_size(1100, 760)
+        self.win.set_min_size(1100, 780)
         self.pool = ThreadPoolExecutor(max_workers=3)
         self.results: queue.Queue = queue.Queue()
         self.online: bool | None = None
@@ -287,6 +287,45 @@ class Dashboard:
         self.report_text = native.Text(tabs["Text"], 12, FONT)
         self.report_chart = charts.Chart(tabs["Figure"])
 
+    def _page_queue(self) -> None:
+        w = self.win
+        w.add_heading("Queue", 2)
+        self.queue_label = w.add_label("", size="sm", color=native.MUTED)
+        self.queue_table = self._table([("ID", 50), ("State", 80), ("Task", 100), ("Subject", 200), ("Why", 620)], 12,
+                                       self.show_task, expand=True)
+        with w.row():
+            w.add_button("Retry selected", size="sm", on_click=self.retry_task)
+            w.add_button("Check network", size="sm", variant="secondary", on_click=self.check_network)
+        self.queue_text = self._text(8)
+        self.tasks: dict[str, dict] = {}
+
+    def fill_queue(self, q: dict) -> None:
+        self.tasks = {str(t["id"]): t for t in q["tasks"]}
+        waiting = sum(t["state"] == "QUEUED" for t in q["tasks"])
+        self.queue_label.config(text=f"Engine {q['engine']['state']}; {waiting} queued")
+        self.queue_table.fill([
+            (t["id"], [t["id"], t["state"], t["kind"], t["payload"].get("event") or t["payload"].get("model")
+                       or t["payload"].get("experiment", ""), t["why"]]) for t in q["tasks"]])
+
+    def show_task(self, key: str) -> None:
+        t = self.tasks.get(key)
+        if t:
+            self._write(self.queue_text, f"Task {t['id']} ({t['kind']}), attempts {t['attempts']}\n{t['why']}\n"
+                                         f"{t['payload']}")
+
+    def retry_task(self) -> None:
+        key = self.queue_table.selected
+        if not key:
+            return self.notify("Select a failed task first.", "warning")
+        self.ask(lambda: self.client.call(f"tasks/{key}/retry", {}),
+                 lambda r: (self.notify(r["message"], "success"), self.refresh()), key="retry")
+
+    def check_network(self) -> None:
+        self._write(self.queue_text, "Testing GWOSC, arXiv and Crossref from the backend…")
+        self.ask(lambda: self.client.call("network"), lambda rows: self._write(self.queue_text, "\n".join(
+            f"{'OK  ' if r['ok'] else 'FAIL'}  {r['service']}: {r['detail']} ({r['seconds']} s)" for r in rows)),
+            key="network", fail=lambda m: self._write(self.queue_text, f"Check failed: {m}"))
+
     def _page_research(self) -> None:
         w = self.win
         w.add_heading("Autonomous research", 2)
@@ -333,7 +372,9 @@ class Dashboard:
     # ---- connection and refresh ----------------------------------------------
     def _tick(self) -> None:
         self.ask(lambda: self.client.call("status"), self._status, key="status")
-        if self.page == "Research" and self.online:
+        if self.page == "Queue" and self.online:
+            self._get("queue", self.fill_queue)  # retry countdowns and states change between revisions
+        elif self.page == "Research" and self.online:
             self._get("scheduler", self.fill_research)
         elif self.page == "Data" and self.online:
             self._get("data", self.fill_data)  # download progress moves between revisions
@@ -394,6 +435,8 @@ class Dashboard:
             self._get("timeline", lambda r: (setattr(self, "events", r), self.fill_timeline()))
         elif page == "Hypotheses":
             self._get("hypotheses", lambda r: (setattr(self, "hyp_rows", r), self.fill_hypotheses()))
+        elif page == "Queue":
+            self._get("queue", self.fill_queue)
         elif page == "Research":
             self._get("scheduler", self.fill_research)
         elif page == "Journal":
@@ -424,7 +467,7 @@ class Dashboard:
                                 for r in rows if r["finished_at"]])
         self.theory_table.fill([(r["id"], [r["id"], r["subject"], r["state"]]) for r in rows if r["kind"] == "theory"])
         self.obs_options = {f"{r['subject']}  {r['id']}  {r['state']}": r["id"] for r in rows
-                            if r["kind"] == "analysis"}
+                            if r["kind"] in ("analysis", "spin")}
         self.obs_pick.widget.config(values=list(self.obs_options))
         if self.page == "Observational lab" and not self.obs_options:
             self._write(self.obs_text, "No observational experiments yet. Import or scan for data, then start the engine.")
