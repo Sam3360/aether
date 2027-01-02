@@ -1,0 +1,6 @@
+recursive-include examples *.md *.png
+include LICENSE README.md CHANGELOG.md TEST_RESULTS.txt config.example.toml
+recursive-include docs *.md *.png
+recursive-include deploy *.service
+recursive-include tests *.py *.hdf5 *.json *.md
+global-exclude *.py[cod] __pycache__

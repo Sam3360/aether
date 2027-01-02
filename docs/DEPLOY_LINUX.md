@@ -2,7 +2,7 @@
 
     sudo useradd --system --create-home --home-dir /var/lib/aether aether
     sudo python3 -m venv /opt/aether/venv
-    sudo /opt/aether/venv/bin/pip install "aether-research[integrations]==0.2.0"   # after you publish 0.2.0
+    sudo /opt/aether/venv/bin/pip install "aether-research[integrations]==0.3.0"   # after you publish 0.2.0
     sudo -u aether /opt/aether/venv/bin/aether --home /var/lib/aether init
     sudo -u aether /opt/aether/venv/bin/aether --home /var/lib/aether verify-live
     sudo cp deploy/*.service /etc/systemd/system/ && sudo systemctl daemon-reload

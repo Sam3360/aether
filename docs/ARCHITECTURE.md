@@ -1,4 +1,7 @@
-# Architecture (0.2.0)
+# Architecture (0.3.0)
+
+0.3 adds `core/queue.py` (why tasks wait), `data/netcheck.py`, `observation/parameters.py`, and `spin` and
+`sensitivity` experiment kinds. The scheduler returns a RunReport. The audit table below is from 0.2.
 
     aether dashboard (VibeUI + ttk) --HTTP(S) + token--> aether serve --> SQLite, flag files <-- aether start
                                                                               ^                     |
