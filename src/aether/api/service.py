@@ -10,7 +10,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .. import __version__
-from ..core import resources, scheduler
+from ..core import queue, resources, scheduler
+from ..data import netcheck
 from ..core.config import Config
 from ..integrations.memory import Memory
 from ..research import hypotheses, planner, reports
@@ -88,6 +89,22 @@ def memory_search(cfg: Config, query: str) -> dict:
     memory = Memory(cfg.data / "memory.json", cfg.memobox)
     return {"available": memory.available, "problem": memory.problem, "results": memory.search(query, 50),
             "note": "Recall aid only. Remembered text is not evidence."}
+
+
+def queue_view(cfg: Config, db: Database) -> dict:
+    running = scheduler.is_running(cfg.home)
+    tasks = queue.describe(db, running, (cfg.data / "pause").exists(), resources.blocked(cfg))
+    return {"engine": engine_state(cfg, db), "tasks": tasks[:300]}
+
+
+def retry(db: Database, task_id: str) -> dict:
+    if not task_id.isdigit() or not queue.retry(db, int(task_id)):
+        raise Conflict("only a FAILED task can be retried")
+    return {"message": "Requeued. Earlier failed experiments remain on record."}
+
+
+def network(cfg: Config) -> list[dict]:
+    return netcheck.check(min(cfg.connect_timeout_seconds, 10), 12)
 
 
 def status(cfg: Config, db: Database) -> dict:

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "aether-research"
-version = "0.2.0"
+version = "0.3.0"
 license = { text = "MIT" }
 description = "Autonomous Exploration of Theoretical and Empirical Relativity"
 readme = "README.md"
