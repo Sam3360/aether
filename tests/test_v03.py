@@ -151,3 +151,10 @@ def test_sensitivity_experiment_records_every_band(engine, real_dir):
     parent = engine.analyse("GW150914")
     e = engine.db.experiment(engine.sensitivity(parent))
     assert e["state"] in ("SUCCESS", "INCONCLUSIVE") and len(e["results"]["bands"]) == 4
+
+
+def test_grid_intervals_never_claim_zero_uncertainty(engine, real_dir):
+    engine.import_directory(real_dir, "fx")
+    p = engine.db.experiment(engine.analyse("GW150914"))["results"]["parameters"]
+    for key in ("chirp_mass_detector", "mass_ratio"):
+        assert p[key]["high_90"] > p[key]["low_90"]
