@@ -5,7 +5,7 @@ Entries are never edited: a changed summary is appended as a new revision.
 from __future__ import annotations
 
 import json
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 from ..integrations import redact
@@ -61,6 +61,23 @@ def findings(e: dict) -> dict[str, list[str]]:
         bad = [c["name"] for c in res["checks"] if not c["passed"]]
         observed.append(f"{len(res['checks']) - len(bad)} of {len(res['checks'])} reference checks passed")
         failed += [f"reference check failed: {n}" for n in bad]
+    if res.get("spin"):
+        r = res["spin"]
+        observed.append(f"spin-aware statistic {r['statistic']:.2f} (before {r['before']:.2f}, published "
+                        f"{r['published']}), chi = {r['chi']}")
+        if r["supported"]:
+            learned.append("waveform mismatch reduced by aligned-spin templates accounts for most of the deficit")
+            uncertain.append("the test changes waveform family and was not blind")
+            nxt.append("repeat with a full spinning inspiral-merger-ringdown model")
+        else:
+            failed.append("the aligned-spin inspiral model did not close the gap")
+    for row in (res.get("parameters") or {}).get("comparison", []):
+        if row["intervals_overlap"] is False:
+            surprised.append(f"{row['parameter']} interval does not overlap the published interval")
+    if res.get("bands"):
+        observed += [f"band {b['band_hz']}: statistic {b['statistic']:.2f}" for b in res["bands"]]
+        (learned if res["robust"] else uncertain).append(
+            "the statistic is stable under band changes" if res["robust"] else "the statistic depends on the band")
     if res.get("windows"):
         observed += [f"window {w['window_s']} s: p = {w['p_value']:.3f}" for w in res["windows"]]
     if "converges" in res:
@@ -81,7 +98,12 @@ def experiment_note(db: Database, eid: str, report_text: str) -> str:
     hyps = db.all("SELECT h.hypothesis_id id,h.note FROM evidence h WHERE h.experiment_id=?", eid)
     titles = (("observed", "What was observed"), ("learned", "What was learned"), ("surprised", "What was surprising"),
               ("did_not_work", "What did not work"), ("uncertain", "What remains uncertain"), ("next", "Next"))
+    took = None
+    if e["finished_at"]:
+        took = (datetime.fromisoformat(e["finished_at"]) - datetime.fromisoformat(e["started_at"])).total_seconds()
     body = [f"# Notebook {eid}: {e['state']}", "", "## What was investigated", e["objective"], "",
+            f"Execution time: {'unfinished' if took is None else f'{took:.0f} s'}. Random seed: "
+            f"{e['config'].get('seed', 'none (deterministic)')}.", "",
             "## Hypotheses tested", _lines([f"{h['id']}: {h['note']}" for h in hyps], "None linked.")]
     for key, title in titles:
         body += ["", f"## {title}", _lines(f[key])]

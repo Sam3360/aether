@@ -17,7 +17,7 @@ from ..data.gwosc import GWOSC, ArchiveError, NetworkError
 from ..integrations import diagnostics
 from ..integrations.memory import Memory
 from ..journal import writer as journal
-from ..observation import anomaly, signal
+from ..observation import anomaly, parameters, signal
 from ..research import hypotheses, reports
 from ..research.plots import analysis_plot
 from ..storage.db import Database, now
@@ -151,6 +151,10 @@ class Engine:
             rep = self.reproduction(event, c.statistic, gps)
             if rep:
                 results["reproduction"] = rep
+                results["parameters"] = self.parameter_comparison(event, h, l, c, anomaly.template_bank())
+            third = self.third_detector(event, names, c, h)
+            if third:
+                results["third_detector"] = third
             modelled = c.false_alarm_probability <= self.cfg.alpha
             unmodelled = ep["false_alarm_probability"] <= self.cfg.alpha
             if not (h.s.dq_ok and l.s.dq_ok):
@@ -236,6 +240,103 @@ class Engine:
                 "time_offset_s": offset, "snr_difference_percent": 100 * deficit, "differences": differences,
                 "reproduced": not differences, "reference": row["source"],
                 "caveat": "published SNRs use spinning templates and longer data; this is a screening comparison"}
+
+    def parameter_comparison(self, event: str, h, l, c, bank: list) -> dict:
+        row = self.db.one("SELECT params FROM catalogue WHERE name=?", event)
+        summary = parameters.grid_summary(h, l, c, bank)
+        return {**summary, "comparison": parameters.compare(summary, json.loads(row["params"]) if row and row["params"] else {})}
+
+    def third_detector(self, event: str, used: list[str], c, first) -> dict | None:
+        """SNR in a detector not used for the search. Missing data is reported as missing, not as silence."""
+        rows = self.event_datasets(event)
+        spare = [d for d in ("H1", "L1", "V1") if d not in used]
+        have = [d for d in spare if d in rows]
+        if not have:
+            return {"status": "no data registered for " + ", ".join(spare) + "; this is not a non-detection"}
+        try:
+            x = anomaly.Filtered(signal.load_strain(datasets.verified_path(rows[have[0]]), self.cfg.max_samples))
+            if x.s.gps_start != first.s.gps_start:
+                raise signal.DataError("segment is not aligned with the searched detectors")
+            i, w = int(c.merger_time * x.fs), int(0.04 * x.fs)
+            z = abs(x.snr(x.template(*c.params))[i - w: i + w])
+            return {"status": "examined", "detector": have[0], "peak_snr_within_40ms": float(z.max()),
+                    "note": "not used in the significance; noise alone often reaches 3"}
+        except signal.DataError as exc:
+            return {"status": f"{have[0]} data unusable: {exc}"}
+
+    def spin_followup(self, parent_id: str) -> str:
+        """Does an aligned-spin waveform explain a deficit that template spacing did not?"""
+        parent = self.db.experiment(parent_id)
+        rep = ((parent or {}).get("results") or {}).get("reproduction")
+        if not rep or rep["reproduced"]:
+            raise ValueError(f"{parent_id} has no failed reproduction to follow up")
+        before = parent["results"]["matched_filter"]
+        if before["m1"] + before["m2"] > 35:
+            raise ValueError("the spin-aware inspiral model is not applicable above 35 solar masses")
+        config = {"parent": parent_id, "event": parent["config"]["event"], "sha256": parent["config"]["sha256"],
+                  "model": "TaylorF2 3.5PN + 1.5PN spin-orbit, equal aligned spins, ends at ISCO",
+                  "bank": "total 14-35 Msun (16), q (1, 0.5, 0.3), chi (-0.3, 0, 0.2, 0.4, 0.6)",
+                  "criterion": "statistic higher than before AND within 20% of published SNR"}
+        hid = hypotheses.propose(self.db, "observation", f"spin:{parent_id}", {
+            "description": f"{config['event']}: the low statistic is caused by waveform mismatch that aligned-spin "
+                           "templates reduce",
+            "formulation": "spin-bank statistic > non-spinning and >= 0.8 x published SNR",
+            "observations": f"failed reproduction in {parent_id}; finer spacing is tested separately",
+            "explanations": ["spin", "post-Newtonian phasing versus the phenomenological model", "short data segment"],
+            "prediction": config["criterion"], "falsification": "either condition fails",
+            "validation_plan": "same data, independent waveform family, time-slide background",
+            "counterarguments": "changes the waveform family as well as adding spin; not a blind test",
+            "confidence": "untested", "next_experiment": "a full inspiral-merger-ringdown spinning model",
+        })
+
+        def body(eid: str):
+            rows = {d["detector"]: d for d in parent["datasets"]}
+            h, l = self._load([rows[k] for k in parent["results"].get("detectors", ["H1", "L1"])])
+            bank = anomaly.spin_bank()
+            c = anomaly.matched_filter_search(h, l, bank)
+            offset = h.s.gps_start + c.merger_time - rep["published_gps"]
+            supported = (c.statistic > before["statistic"] and abs(c.statistic / rep["published_snr"] - 1) <= 0.2
+                         and abs(offset) <= 0.1)
+            hypotheses.revise(self.db, hid, "SUPPORTED" if supported else "CONTRADICTED",
+                              f"spin-bank statistic {c.statistic:.2f} in {eid}")
+            hypotheses.add_evidence(self.db, hid, eid, supported, f"spin-bank statistic {c.statistic:.2f}")
+            results = {"spin": {"statistic": c.statistic, "before": before["statistic"],
+                                "published": rep["published_snr"], "time_offset_s": offset, "chi": c.chi,
+                                "supported": supported, "templates": len(bank), "chisq": [c.chisq_h, c.chisq_l],
+                                "fap": c.false_alarm_probability},
+                       "matched_filter": c.to_dict(), "detectors": parent["results"].get("detectors", ["H1", "L1"]),
+                       "parameters": self.parameter_comparison(config["event"], h, l, c, bank),
+                       "note": "the original failed reproduction stands; this is a separate, non-blind diagnostic"}
+            return "SUCCESS", "Known behaviour reproduced" if supported else "Hypothesis rejected", results
+
+        return self._experiment("spin", f"Test an aligned-spin waveform on the failed reproduction {parent_id}.",
+                                config, body, tuple(d["id"] for d in parent["datasets"]))
+
+    def sensitivity(self, parent_id: str) -> str:
+        """How much does an unvalidated candidate depend on the analysis band?"""
+        parent = self.db.experiment(parent_id)
+        if not parent or parent["kind"] != "analysis" or not parent["results"]:
+            raise ValueError(f"{parent_id} is not a finished analysis")
+        config = {"parent": parent_id, "event": parent["config"]["event"],
+                  "bands_hz": [[30, 1024], [20, 1024], [40, 1024], [30, 512]],
+                  "criterion": "robust if every statistic is within 15% of the 30-1024 Hz value"}
+
+        def body(eid: str):
+            rows = {d["detector"]: d for d in parent["datasets"]}
+            pair = [rows[k] for k in parent["results"].get("detectors", ["H1", "L1"])]
+            strains = [signal.load_strain(datasets.verified_path(r), self.cfg.max_samples) for r in pair]
+            c = anomaly.Coincidence(**parent["results"]["matched_filter"])
+            out = []
+            for lo, hi in config["bands_hz"]:
+                r = anomaly.matched_filter_search(*[anomaly.Filtered(s, lo, hi) for s in strains], [c.params])
+                out.append({"band_hz": [lo, hi], "statistic": r.statistic, "fap": r.false_alarm_probability})
+            robust = all(abs(x["statistic"] / out[0]["statistic"] - 1) <= 0.15 for x in out)
+            return ("SUCCESS" if robust else "INCONCLUSIVE",
+                    "No significant anomaly identified" if robust else "Inconclusive result",
+                    {"bands": out, "robust": robust, "note": "robustness to band choice is not evidence of origin"})
+
+        return self._experiment("sensitivity", f"Band sensitivity of the candidate in {parent_id}.", config, body,
+                                tuple(d["id"] for d in parent["datasets"]))
 
     def followup(self, parent_id: str) -> str:
         """After a failed reproduction: does a finer template bank recover the published strength?"""
@@ -326,6 +427,12 @@ class Engine:
                 "validation_plan": "numerical parameter study; observational comparison is not implemented",
                 "counterarguments": m.limitations, "confidence": "untested against observations",
             })
+
+        config.update({"metric": "ds^2 = -f dt^2 + dr^2/f + r^2 dOmega^2",
+                       "geodesic_equation": "u'' = -u f(1/u) + f'(1/u)/2, u = 1/r, equatorial null rays",
+                       "initial_conditions": "u = 1e-12, du/dphi = 1/b (ray from infinity), b = 20 M",
+                       "boundary_conditions": "integration stops when the ray returns to u = 0",
+                       "error_estimate": "difference between rtol 1e-11 and 1e-8 solutions"})
 
         def body(eid: str):
             checks = relativity.validate_model(model)
@@ -432,6 +539,10 @@ class Engine:
                 self._require_success(self.theory(p["model"], p["values"]))
             elif kind == "followup":
                 self._require_success(self.followup(p["experiment"]))
+            elif kind == "spin":
+                self._require_success(self.spin_followup(p["experiment"]))
+            elif kind == "sensitivity":
+                self._require_success(self.sensitivity(p["experiment"]))
             elif kind == "residual":
                 self._require_success(self.residual_followup(p["experiment"]))
             elif kind == "convergence":
