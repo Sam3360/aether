@@ -142,6 +142,33 @@ class GWOSC:
                 out[f["detector"]] = f["download_url"]
         return {d: u for d, u in out.items() if d in ("H1", "L1", "V1")}
 
+    def usable_strain_files(self, name: str, version_id: str) -> tuple[str, dict[str, str]]:
+        """(version used, {detector: url}) for the newest version that has 32 s files for two detectors.
+
+        The newest version of an event is often a re-analysis whose strain is only in bulk observing-run
+        files, while the dedicated 32 s files stay attached to an earlier version.
+        """
+        files = self.strain_files(version_id)
+        if len(files) >= 2:
+            return version_id, files
+        tried = [version_id]
+        listed = self._pages(f"{BASE}/event-versions?name-contains={name}")
+        others = {e.get("shortName") for e in listed if e.get("name") == name}
+        number = version_id.rpartition("-v")[2]
+        others |= {f"{name}-v{k}" for k in range(1, int(number) if number.isdigit() else 1)}
+        for vid in sorted((v for v in others if v and v != version_id),
+                          key=lambda v: int(v.rpartition("-v")[2]) if v.rpartition("-v")[2].isdigit() else 0,
+                          reverse=True):
+            tried.append(vid)
+            try:
+                files = self.strain_files(vid)
+            except HTTPStatusError:
+                continue  # that version number does not exist
+            if len(files) >= 2:
+                return vid, files
+        raise ArchiveError(f"{name}: no version offers 32 s 4 kHz HDF5 files for two detectors (tried "
+                           f"{', '.join(tried)}). It may only be in 4096 s bulk files, which AETHER cannot use yet.")
+
     def download(self, url: str, dest: Path, max_bytes: int,
                  progress: Callable[[int, int | None], None] | None = None) -> Path:
         """Resumable download. Bytes stay in <dest>.part until the length has been confirmed."""

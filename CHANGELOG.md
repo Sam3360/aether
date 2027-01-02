@@ -8,6 +8,9 @@
 - Science: aligned-spin TaylorF2 inspiral experiment, grid parameter comparison, third-detector check,
   band-sensitivity experiment, injection-efficiency confidence intervals.
 - CI workflow for Windows and Linux.
+- Fixed before release: `verify-live` and downloads failed with "fewer than two detectors" because only the
+  newest event version was searched for strain files. Ctrl+C no longer prints a traceback; `netcheck` shows
+  progress and uses short timeouts.
 
 ## 0.2.0
 Autonomous planner, journal, integrations, resumable downloads, hybrid dashboard.

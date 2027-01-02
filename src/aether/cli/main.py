@@ -207,7 +207,8 @@ def main(argv: list[str] | None = None) -> int:
         elif a.cmd == "retry":
             print(f"requeued {queue.retry(db, a.id)} failed task(s)")
         elif a.cmd == "netcheck":
-            rows = netcheck.check(cfg.connect_timeout_seconds, cfg.read_timeout_seconds)
+            rows = netcheck.check(min(cfg.connect_timeout_seconds, 10), 20,
+                                  on_start=lambda n: print(f"testing {n} ...", flush=True))
             for r in rows:
                 state = "PASS" if r["ok"] else "FAIL"
                 print(style(f"{state}  {r['service']:<14} {r['seconds']:>7}s  {r['detail']}", state, cfg.neonprint))
@@ -272,6 +273,9 @@ def main(argv: list[str] | None = None) -> int:
         elif a.cmd == "doctor":
             return doctor(engine)
         return 0
+    except KeyboardInterrupt:
+        print("interrupted", file=sys.stderr)
+        return 130
     except BrokenPipeError:  # output piped into a command that exited early
         os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
         return 0

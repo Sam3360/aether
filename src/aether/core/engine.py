@@ -479,9 +479,9 @@ class Engine:
         return {"events": len(events), "queued": queued}
 
     def download(self, event: str, version: str) -> None:
-        files = self.client.strain_files(version)
-        if len(files) < 2:
-            raise ArchiveError(f"{version}: fewer than two detectors have 32 s 4 kHz HDF5 files ({sorted(files)})")
+        used, files = self.client.usable_strain_files(event, version)
+        if used != version:
+            self.db.log("INFO", f"{event}: {version} has no 32 s files; using strain released with {used}")
         room = self.cfg.max_disk_mb * 1024 * 1024 - datasets.used_bytes(self.cfg.raw_dir)
         if room <= 0:
             raise ArchiveError("configured disk limit reached")
